@@ -11,7 +11,7 @@ export const LIBRARY_SEGMENT = 'fichiers';
 export const LINKS_SEGMENT = 'telecharger';
 
 /**
- * Lit un hash. Formes : '', '#', '#/' (accueil) ; '#/fichiers[?machine=<id>]' (T27) ; '#/<machine>[?focus=<id>]' ; sinon notfound.
+ * Lit un hash. Formes : '', '#', '#/' (accueil) ; '#/fichiers[?machine=<id>]' (T27), '#/fichiers?mac=<adresse>&code=<code>' (T57, QR code du partage) ; '#/<machine>[?focus=<id>]' ; sinon notfound.
  * @param {string} [hash] valeur de location.hash
  * @returns {{name: 'home'} | {name: 'library', machine: string|null} | {name: 'links'} | {name: 'system', system: string, focus: string|null} | {name: 'notfound'}}
  */
@@ -22,7 +22,10 @@ export function parseHash(hash = '') {
   if (segments.length !== 1 || !path.startsWith('/') || !SYSTEM_SEGMENT.test(segments[0])) return { name: 'notfound' };
   if (segments[0] === LIBRARY_SEGMENT) {
     const machine = readParam(query, 'machine');
-    return { name: 'library', machine: machine && SYSTEM_SEGMENT.test(machine) ? machine : null };
+    const mac = readParam(query, 'mac');
+    const code = readParam(query, 'code');
+    // T57 : lien du QR code du partage (`?mac=<adresse>&code=<code>`), contrôlé par readPairingLink (js/sync-plan.js) dans app.js.
+    return { name: 'library', machine: machine && SYSTEM_SEGMENT.test(machine) ? machine : null, ...(mac && code && { link: { mac, code } }) };
   }
   if (segments[0] === LINKS_SEGMENT) return { name: 'links' };
   return { name: 'system', system: segments[0], focus: readParam(query, 'focus') };

@@ -16,6 +16,8 @@ export { declaredBiosFiles, biosIndex, isBiosPath } from './sync-bios.js';
 
 /** Port du serveur de partage du Mac (HTTPS), distinct du serveur de Clone90 (8080, limité au Mac). */
 export const SYNC_PORT = 8443;
+/** T57 : forme du code d'association du QR code (128 bits en hexadécimal, usage unique, créé par le Mac). */
+export const PAIRING_CODE_FORMAT = /^[0-9a-f]{32}$/;
 /** Adresses du serveur de partage, relatives à `https://<Mac>:<port>/`. */
 export const SYNC_ROUTES = Object.freeze({ hello: '/sync/hello', pair: '/sync/pair', manifest: '/sync/manifest', file: '/sync/file', upload: '/sync/upload', ca: '/clone90-ca.crt' });
 /** T44 : taille maximale d'un jeu envoyé par le téléphone (comme un fichier téléchargé depuis une page web, T34). */
@@ -314,4 +316,24 @@ export function describeUploadProgress({ done, total, name, sentBytes, size, ret
   const bytes = Number.isFinite(size) ? `, ${formatSize(sentBytes)} sur ${formatSize(size)}` : '';
   return `Envoi au Mac : ${Math.min(done + 1, total)} sur ${total} (${name}${bytes}${retry ? ', nouvel essai' : ''})… `
     + 'Gardez Clone90 ouvert et l\'écran allumé jusqu\'à la fin.';
+}
+
+/**
+ * T57 : lien du QR code du partage : Clone90 sur le téléphone, écran « Mes fichiers », avec l'adresse du Mac et le code d'association,
+ * dans le fragment (le site ne les reçoit jamais). @param {string} site adresse de Clone90 (CLONE90_SITE_URL)
+ * @param {string} mac origine du partage (`https://192.168.1.93:8443`) @param {string} code @returns {string|null} null si l'adresse ou le code est invalide
+ */
+export function pairingLink(site, mac, code) {
+  const url = normalizeMacAddress(mac ?? '');
+  if (!url || !PAIRING_CODE_FORMAT.test(String(code))) return null;
+  return `${site}#/fichiers?mac=${encodeURIComponent(url.replace(/^https:\/\//, ''))}&code=${code}`;
+}
+
+/**
+ * T57 : paramètres d'un lien de QR code reçus par le téléphone (router.js), contrôlés.
+ * @param {{mac?: string|null, code?: string|null}} params @returns {{url: string, code: string}|null}
+ */
+export function readPairingLink({ mac = null, code = null } = {}) {
+  const url = normalizeMacAddress(mac ?? '');
+  return url && PAIRING_CODE_FORMAT.test(String(code)) ? { url, code } : null;
 }

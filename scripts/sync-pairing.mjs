@@ -2,16 +2,19 @@
 // 6 chiffres) : mot de passe vérifié, jeton remis au téléphone qui donne le bon mot de passe, liste des téléphones associés. État gardé dans
 // `clone90.sync.json` (ignoré par git, 0600) : partage activé ou non, EMPREINTE scrypt du mot de passe (jamais le mot de passe), EMPREINTES
 // (SHA-256) des jetons, jamais les jetons eux-mêmes. T44 : `acceptUploads`, réception des jeux du téléphone (éteinte par défaut).
+// T57 : code du QR code (128 bits aléatoires, 10 min, usage unique, en mémoire seulement) : autre façon d'obtenir un jeton, sans saisir le mot de passe.
 // INVARIANT (sécurité, T51) : après PASSWORD_MAX_TRIES mauvais mots de passe, plus aucun essai n'est permis pendant PASSWORD_LOCK_MS (tous
 //   appareils confondus) ; changer le mot de passe oublie les téléphones associés. Comparaisons à temps constant.
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isSyncPassword, PASSWORD_MAX_TRIES, PASSWORD_LOCK_MS } from '../js/sync-plan.js';
+import { isSyncPassword, PASSWORD_MAX_TRIES, PASSWORD_LOCK_MS, PAIRING_CODE_FORMAT } from '../js/sync-plan.js';
 
 export const SYNC_STATE_FILE = 'clone90.sync.json';
 /** Nombre maximal de téléphones associés (le plus ancien est oublié au-delà). */
 export const MAX_DEVICES = 10;
+/** T57 : durée de vie d'un code d'association du QR code (usage unique, gardé en mémoire seulement). */
+export const QR_CODE_MS = 10 * 60 * 1000;
 
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 /** Empreinte scrypt d'un mot de passe (sel de 16 octets, clé de 32 octets). @returns {Promise<string>} hexadécimal */
@@ -54,11 +57,19 @@ export async function writeSyncState(root, state) {
  * Appairage en mémoire, adossé au fichier d'état.
  * @param {{root: string, now?: () => number, makeToken?: () => string}} options injectables pour les tests
  */
-export async function createPairing({ root, now = Date.now, makeToken = () => randomBytes(32).toString('hex') }) {
+export async function createPairing({ root, now = Date.now, makeToken = () => randomBytes(32).toString('hex'), makeCode = () => randomBytes(16).toString('hex') }) {
   let state = await readSyncState(root);
   let failures = 0;
   let lockedUntil = 0;
+  let qr = null; // T57 : {code, expiresAt}, jamais écrit sur le disque
   const save = () => writeSyncState(root, state);
+  /** Remet un jeton au téléphone et l'ajoute aux téléphones associés. */
+  const addDevice = async () => {
+    const token = makeToken();
+    state = { ...state, devices: [...state.devices, { hash: hash(token), pairedAt: now() }].slice(-MAX_DEVICES) };
+    await save();
+    return { token };
+  };
   return {
     get enabled() { return state.enabled; },
     get deviceCount() { return state.devices.length; },
@@ -103,10 +114,36 @@ export async function createPairing({ root, now = Date.now, makeToken = () => ra
         return { error: 'wrong-password', triesLeft: PASSWORD_MAX_TRIES - failures };
       }
       failures = 0;
-      const token = makeToken();
-      state = { ...state, devices: [...state.devices, { hash: hash(token), pairedAt: now() }].slice(-MAX_DEVICES) };
-      await save();
-      return { token };
+      return addDevice();
+    },
+    /**
+     * T57 : code du QR code affiché sur le Mac : le même tant qu'il est valide, un nouveau sinon (ou si `renew`).
+     * @param {{renew?: boolean}} [options] @returns {{code: string, expiresAt: number}}
+     */
+    qrCode({ renew = false } = {}) {
+      if (renew || !qr || qr.expiresAt <= now()) qr = { code: makeCode(), expiresAt: now() + QR_CODE_MS };
+      return { ...qr };
+    },
+    /** T57 : le code du QR code n'est plus valable (partage arrêté). */
+    dropQrCode() { qr = null; },
+    /**
+     * T57 : essai d'un code de QR code venant du réseau. Bon code : usage unique (effacé), jeton remis, même sans mot de passe choisi.
+     * Mauvais code : compte comme un mauvais mot de passe (même blocage).
+     * @returns {Promise<{token: string}|{error: 'locked', retryAt: number}|{error: 'wrong-code', triesLeft: number}|{error: 'expired'}>}
+     */
+    async tryQrCode(code) {
+      if (lockedUntil > now()) return { error: 'locked', retryAt: lockedUntil };
+      if (qr && qr.expiresAt <= now()) qr = null;
+      const ok = Boolean(qr) && PAIRING_CODE_FORMAT.test(String(code)) && sameText(code, qr.code);
+      if (!ok) {
+        if (!qr) return { error: 'expired' };
+        failures += 1;
+        if (failures >= PASSWORD_MAX_TRIES) { failures = 0; lockedUntil = now() + PASSWORD_LOCK_MS; return { error: 'locked', retryAt: lockedUntil }; }
+        return { error: 'wrong-code', triesLeft: PASSWORD_MAX_TRIES - failures };
+      }
+      failures = 0;
+      qr = null;
+      return addDevice();
     },
     /** Vrai si le jeton est celui d'un téléphone associé. */
     isValidToken(token) {
