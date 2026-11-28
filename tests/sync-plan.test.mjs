@@ -6,7 +6,7 @@ import { syncTargetPath, normalizeMacAddress, isSyncPassword, readManifest, plan
 import { pairWithMac, syncFromMac, readSyncPairing, saveSyncPairing, forgetSyncPairing, SYNC_STORAGE_KEY } from '../js/sync-client.js';
 import { renderSyncSection, SYNC_NAV, describeLastSync, CERT_GUIDE } from '../js/ui/sync-section.js';
 import { renderLibrary } from '../js/ui/library-screen.js';
-import { describeSyncStatus, createSyncPanel, SYNC_BUTTONS, fetchSyncStatus, requestSyncAction } from '../js/ui/sync-panel.js';
+import { describeSyncStatus, createSyncPanel, SYNC_BUTTONS, SYNC_STATE_LABELS, FORGET_CONFIRM_TEXT, fetchSyncStatus, requestSyncAction } from '../js/ui/sync-panel.js';
 import { createFoldersPanel, SYNC_LABEL } from '../js/ui/folders-panel.js';
 
 const IDS = ['amiga', 'neogeo', 'nes'];
@@ -161,26 +161,26 @@ test('T43 message : résumé français, rien en mode automatique quand rien n\'a
 // --- Téléphone : association (T51 : mot de passe seulement) ---
 const MAC = { url: 'https://192.168.1.20:8443', name: 'mac-de-hicham.local' };
 
-test('T51 association : mot de passe contrôlé avant toute recherche ; adresse saisie invalide refusée ; rien envoyé', async () => {
+test('T51 association : mot de passe contrôlé d\'abord ; T57 : sans Mac trouvé par « Rechercher le Mac », rien n\'est envoyé', async () => {
   const calls = [];
   const fetchFn = async (...a) => { calls.push(a); throw new Error('ne doit pas être appelé'); };
-  const find = async () => { calls.push('find'); return MAC; };
-  const short = await pairWithMac({ password: '123', fetchFn, find, storage: memoryStorage() });
+  const short = await pairWithMac({ password: '123', mac: MAC, fetchFn, storage: memoryStorage() });
   assert.equal(short.reason, 'password');
   assert.match(short.message, /6 caractères au moins/);
-  assert.equal((await pairWithMac({ password: 'mot-de-passe', address: '8.8.8.8', fetchFn, find, storage: memoryStorage() })).reason, 'address');
+  const none = await pairWithMac({ password: 'mot-de-passe', mac: null, fetchFn, storage: memoryStorage() });
+  assert.equal(none.reason, 'not-found');
+  assert.match(none.message, /Rechercher le Mac/);
+  assert.equal((await pairWithMac({ password: 'mot-de-passe', mac: { url: 'https://8.8.8.8:8443' }, fetchFn, storage: memoryStorage() })).reason, 'not-found', 'adresse publique refusée');
   assert.equal(calls.length, 0);
 });
 
-test('T51 association : seulement le mot de passe -> le téléphone cherche le Mac, envoie le mot de passe en HTTPS sans cookie, garde adresse, nom et jeton', async () => {
+test('T51 association : mot de passe envoyé en HTTPS sans cookie au Mac trouvé (T57 : aucune recherche ici), adresse, nom et jeton gardés', async () => {
   const storage = memoryStorage();
   const calls = [];
-  let searched = null;
-  const find = async (c) => { searched = c; return MAC; };
   const fetchFn = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ token: TOKEN }) }; };
-  const out = await pairWithMac({ password: 'mot-de-passe', fetchFn, find, storage });
+  const out = await pairWithMac({ password: 'mot-de-passe', mac: MAC, fetchFn, storage });
   assert.deepEqual(out, { ok: true, url: MAC.url, name: MAC.name });
-  assert.equal(searched.scan.length, 508, 'balayage 192.168.1.x puis 192.168.0.x');
+  assert.equal(calls.length, 1, 'une seule demande : l\'association');
   assert.equal(calls[0].url, 'https://192.168.1.20:8443/sync/pair');
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.credentials, 'omit');
@@ -191,25 +191,13 @@ test('T51 association : seulement le mot de passe -> le téléphone cherche le M
   assert.equal(saved.name, 'mac-de-hicham.local');
 });
 
-test('T51 association : adresse saisie (secours) -> seule adresse essayée, pas de balayage', async () => {
-  let searched = null;
-  const find = async (c) => { searched = c; return { url: c.priority[0], name: null }; };
-  const out = await pairWithMac({ password: 'mot-de-passe', address: '10.0.0.7', find, storage: memoryStorage(),
-    fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ token: TOKEN }) }) });
-  assert.equal(out.url, 'https://10.0.0.7:8443');
-  assert.deepEqual(searched.priority, ['https://10.0.0.7:8443']);
-  assert.deepEqual(searched.scan, []);
-});
-
-test('T51 association : Mac introuvable -> message qui renvoie au guide du certificat ; mot de passe refusé ou blocage -> message du Mac ; rien gardé', async () => {
+test('T51 association : Mac qui ne répond plus -> « Rechercher le Mac » ; mot de passe refusé ou blocage -> message du Mac ; rien gardé', async () => {
   const storage = memoryStorage();
-  const none = await pairWithMac({ password: 'mot-de-passe', find: async () => null, fetchFn: async () => { throw new Error('x'); }, storage });
-  assert.equal(none.reason, 'not-found');
-  assert.match(none.message, /Mac introuvable.*certificat.*Première fois.*même Wi-Fi.*réseau local/);
-  const down = await pairWithMac({ password: 'mot-de-passe', find: async () => MAC, fetchFn: async () => { throw new TypeError('Failed to fetch'); }, storage });
+  const down = await pairWithMac({ password: 'mot-de-passe', mac: MAC, fetchFn: async () => { throw new TypeError('Failed to fetch'); }, storage });
   assert.equal(down.reason, 'not-found');
+  assert.match(down.message, /ne répond plus.*Rechercher le Mac/);
   for (const [status, message] of [[403, 'Mot de passe incorrect. Encore 4 essais avant un blocage de 15 minutes.'], [429, 'Trop de mauvais mots de passe : réessayez dans 15 min.']]) {
-    const refused = await pairWithMac({ password: 'mot-de-passe', find: async () => MAC, storage, fetchFn: async () => ({ ok: false, status, json: async () => ({ message }) }) });
+    const refused = await pairWithMac({ password: 'mot-de-passe', mac: MAC, storage, fetchFn: async () => ({ ok: false, status, json: async () => ({ message }) }) });
     assert.equal(refused.reason, 'refused');
     assert.equal(refused.message, message);
   }
@@ -303,12 +291,12 @@ test('T43 synchronisation : sans association rien n\'est fait ; jeton refusé (4
   const refusedStorage = paired({ 'roms/nes/A.nes': { size: 1, mtime: 1 } });
   const unpaired = await syncFromMac({ library: fakeLibrary(), systems: SYSTEMS, storage: refusedStorage, fetchFn: fakeMac([], { status: 401 }) });
   assert.equal(unpaired.status, 'unpaired');
-  assert.match(unpaired.text, /saisissez de nouveau le mot de passe/);
+  assert.match(unpaired.text, /Rechercher le Mac.*saisissez de nouveau le mot de passe/);
   assert.equal(readSyncPairing(refusedStorage).token, null, 'T51 : mot de passe redemandé');
   assert.deepEqual(Object.keys(readSyncPairing(refusedStorage).files), ['roms/nes/A.nes'], 'T51 : fichiers venus du Mac gardés');
   const down = async () => { throw new TypeError('Failed to fetch'); };
   assert.deepEqual(await syncFromMac({ library: fakeLibrary(), systems: SYSTEMS, storage: paired(), fetchFn: down, quiet: true }), { status: 'unreachable', text: null, changed: false });
-  assert.match((await syncFromMac({ library: fakeLibrary(), systems: SYSTEMS, storage: paired(), fetchFn: down, find: async () => null })).text, /Mac introuvable/);
+  assert.match((await syncFromMac({ library: fakeLibrary(), systems: SYSTEMS, storage: paired(), fetchFn: down })).text, /Le Mac ne répond pas.*Rechercher le Mac/);
   const odd = await syncFromMac({ library: fakeLibrary(), systems: SYSTEMS, storage: paired(), fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ nope: 1 }) }) });
   assert.equal(odd.status, 'error');
 });
@@ -325,25 +313,42 @@ test('T43 synchronisation : une seule à la fois', async () => {
 });
 
 // --- Écrans ---
-test('T51 « Mes fichiers » : rubrique « Synchroniser avec le Mac » avec mot de passe, Associer, adresse facultative (navigables) et guide du certificat', () => {
+test('T57 « Mes fichiers » : non associé -> étapes numérotées, « Rechercher le Mac » avec adresse facultative (navigables), guide du certificat, pas de mot de passe', () => {
   const doc = fakeDoc();
   const asked = [];
-  const nodes = renderSyncSection({ pairing: null, onPair: (p, a) => asked.push([p, a]), onSyncNow() {}, onForget() {} }, doc);
+  const nodes = renderSyncSection({ pairing: null, onSearch: (a) => asked.push(a), onPair() {}, onSyncNow() {}, onForget() {} }, doc);
   const text = textOf(nodes);
   assert.match(text, /Synchroniser avec le Mac/);
+  assert.match(text, /1\. .*Rechercher le Mac.*2\. .*mot de passe.*3\. .*Synchroniser maintenant/);
   assert.match(text, /Première fois : installer le certificat du Mac/);
   for (const step of CERT_GUIDE) assert.ok(text.includes(step), step);
   assert.match(CERT_GUIDE.join(' '), /Paramètres avancés.*Continuer.*Télécharger le certificat.*Certificat CA.*Installer quand même/);
-  for (const id of [SYNC_NAV.password, SYNC_NAV.address, SYNC_NAV.pair]) assert.ok(byNav(nodes, id), id);
-  assert.equal(byNav(nodes, SYNC_NAV.password).attrs.type, 'password');
-  assert.match(textOf(nodes), /facultatif/);
-  byNav(nodes, SYNC_NAV.password).value = 'mot-de-passe';
-  byNav(nodes, SYNC_NAV.address).value = '';
+  for (const id of [SYNC_NAV.search, SYNC_NAV.address]) assert.equal(byNav(nodes, id).dataset.nav, '', id);
+  assert.equal(byNav(nodes, SYNC_NAV.search).textContent, 'Rechercher le Mac');
+  assert.equal(byNav(nodes, SYNC_NAV.password), undefined, 'mot de passe seulement après un Mac trouvé');
+  assert.equal(byNav(nodes, SYNC_NAV.now), undefined, 'pas de synchronisation avant l\'association');
+  assert.match(text, /facultatif/);
+  byNav(nodes, SYNC_NAV.address).value = '192.168.1.93';
   const form = nodes.flatMap((n) => walk(n)).find((n) => n.tag === 'form');
   form.listeners.submit({ preventDefault() {} });
-  assert.deepEqual(asked, [['mot-de-passe', '']]);
+  assert.deepEqual(asked, ['192.168.1.93']);
   const again = renderSyncSection({ pairing: { url: MAC.url, name: MAC.name, token: null, lastSync: 1 }, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
-  assert.ok(byNav(again, SYNC_NAV.password), 'jeton refusé par le Mac -> mot de passe redemandé');
+  assert.ok(byNav(again, SYNC_NAV.search), 'jeton refusé par le Mac -> nouvelle recherche, puis mot de passe');
+});
+
+test('T57 « Mes fichiers » : Mac trouvé -> nom et adresse, puis mot de passe et « Associer » ; introuvable -> cause probable listée', () => {
+  const asked = [];
+  const found = renderSyncSection({ pairing: null, search: { status: 'found', mac: MAC, paired: false }, onPair: (p) => asked.push(p), onSyncNow() {}, onForget() {} }, fakeDoc());
+  assert.match(textOf(found), /✓ Mac trouvé :\s+mac-de-hicham\s+\(https:\/\/192\.168\.1\.20:8443\)/);
+  for (const id of [SYNC_NAV.password, SYNC_NAV.showPassword, SYNC_NAV.pair, SYNC_NAV.search]) assert.ok(byNav(found, id), id);
+  assert.equal(byNav(found, SYNC_NAV.password).attrs.type, 'password');
+  byNav(found, SYNC_NAV.password).value = 'mot-de-passe';
+  found.flatMap((n) => walk(n)).find((n) => n.tag === 'form').listeners.submit({ preventDefault() {} });
+  assert.deepEqual(asked, ['mot-de-passe']);
+  const lost = renderSyncSection({ pairing: null, search: { status: 'not-found', title: 'Aucune réponse (https://192.168.1.93:8443). Causes probables :', causes: ['Autre Wi-Fi.', 'Pare-feu.'] },
+    onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
+  assert.match(textOf(lost), /✗ Aucune réponse.*Autre Wi-Fi\..*Pare-feu\./);
+  assert.ok(byNav(lost, SYNC_NAV.search), 'on peut relancer la recherche');
 });
 
 test('T43 « Mes fichiers » : associé -> Mac, dernière synchronisation, « Synchroniser maintenant », « Oublier ce Mac », message', () => {
@@ -364,6 +369,17 @@ test('T43 « Mes fichiers » : associé -> Mac, dernière synchronisation, « Sy
   assert.equal(byNav(busy, SYNC_NAV.now).attrs.disabled, '');
 });
 
+test('T57 « Mes fichiers » : associé -> « Rechercher le Mac » aussi ; résultat affiché, autre Mac Clone90 qui ne reconnaît pas ce téléphone signalé', () => {
+  const searched = [];
+  const pairing = { ...MAC, token: TOKEN, lastSync: null };
+  const nodes = renderSyncSection({ pairing, onSearch: (a) => searched.push(a), onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
+  byNav(nodes, SYNC_NAV.search).listeners.click();
+  assert.deepEqual(searched, ['']);
+  assert.match(textOf(renderSyncSection({ pairing, search: { status: 'found', mac: MAC, paired: true }, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc())), /✓ Mac trouvé/);
+  assert.match(textOf(renderSyncSection({ pairing, search: { status: 'found', mac: { url: 'https://192.168.1.50:8443', name: null }, paired: false }, onPair() {}, onSyncNow() {}, onForget() {} },
+    fakeDoc())), /ne reconnaît pas ce téléphone/);
+});
+
 test('T43 « Mes fichiers » : la rubrique n\'apparaît que si l\'hôte la fournit et que le navigateur garde des fichiers', () => {
   const base = { systems: SYSTEMS, entries: [], onAddGames() {}, onAddBios() {}, onRemove() {} };
   const sync = { pairing: null, onPair() {}, onSyncNow() {}, onForget() {} };
@@ -376,35 +392,86 @@ test('T43 « Mes fichiers » : la rubrique n\'apparaît que si l\'hôte la fourn
 const STATUS = { enabled: true, running: true, port: 8443, addresses: ['https://192.168.1.20:8443'], name: 'mac.local', hasPassword: true, certRejected: null,
   devices: 1, error: null };
 
-test('T51 panneau du Mac : arrêté -> rien d\'ouvert ; actif -> adresse, mot de passe, téléphones, étapes du certificat ; certificat refusé signalé', () => {
+test('T57 panneau du Mac : arrêté -> « Arrêté », rien d\'ouvert, ni adresse ni mot de passe ni étapes ; en marche -> adresse, mot de passe, 3 étapes, certificat à part', () => {
   const off = describeSyncStatus({ ...STATUS, running: false, enabled: false, addresses: [], devices: 0, hasPassword: false });
-  assert.match(off.state, /rien n'est ouvert au réseau/);
-  assert.match(off.password, /Aucun mot de passe/);
-  assert.deepEqual(off.steps, []);
+  assert.equal(off.on, false);
+  assert.equal(off.stateLabel, SYNC_STATE_LABELS.off);
+  assert.match(off.state, /Rien n'est ouvert au réseau/);
+  assert.equal(off.password, '');
+  assert.deepEqual([off.steps, off.certSteps, off.addresses], [[], [], []]);
   const on = describeSyncStatus(STATUS);
+  assert.equal(on.on, true);
+  assert.equal(on.stateLabel, SYNC_STATE_LABELS.on);
   assert.match(on.password, /Mot de passe choisi/);
   assert.match(on.devices, /1 téléphone associé/);
-  assert.match(on.steps.join(' '), /certificat.*Certificat CA.*mot de passe/);
+  assert.equal(on.steps.length, 3);
+  assert.match(on.steps.join(' '), /^1\. Mot de passe : fait\..*2\. .*Rechercher le Mac.*3\. .*Associer.*Synchroniser maintenant/);
+  assert.match(on.certSteps.join(' '), /https:\/\/192\.168\.1\.20:8443.*Télécharger le certificat.*Certificat CA/);
+  assert.match(describeSyncStatus({ ...STATUS, hasPassword: false }).steps[0], /à choisir/);
   assert.equal(on.certWarning, null);
   assert.match(describeSyncStatus({ ...STATUS, certRejected: '192.168.1.40' }).certWarning, /192\.168\.1\.40\) a refusé le certificat/);
   assert.match(describeSyncStatus(null).state, /Impossible de joindre Clone90/);
 });
 
-test('T43 panneau du Mac : « Activer le partage » envoie POST api/sync/enable {} avec X-Clone90, puis le bouton devient « Arrêter le partage »', async () => {
+test('T57 panneau du Mac : interrupteur ON/OFF (role="switch") ; arrêté -> seuls l\'interrupteur et « Fermer » ; allumer envoie POST api/sync/enable {} avec X-Clone90', async () => {
   const doc = fakeDoc();
   const calls = [];
   const fetchFn = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => STATUS }; };
   const panel = createSyncPanel({ fetchFn, initial: { ...STATUS, running: false, enabled: false, addresses: [], devices: 0, hasPassword: false } }, doc);
   panel.open(doc.body);
-  assert.deepEqual(panel.buttons.map((b) => b.textContent), [SYNC_BUTTONS.enable, SYNC_BUTTONS.password, SYNC_BUTTONS.forget, SYNC_BUTTONS.uploadsOn, SYNC_BUTTONS.close]);
+  const [share, password, uploads, forget, cancel, close] = panel.buttons;
+  assert.equal(share.textContent, SYNC_BUTTONS.share);
+  assert.equal(share.attrs.role, 'switch');
+  assert.equal(share.attrs['aria-checked'], 'false');
+  assert.match(textOf(panel.element), /Arrêté/);
+  assert.deepEqual([password, uploads, forget, cancel].map((b) => b.hidden), [true, true, true, true]);
+  assert.notEqual(close.hidden, true);
+  assert.equal(textOf(panel.element).includes('Adresse du Mac'), false);
+  panel.handleAction('down');
+  assert.equal(doc.activeElement, close, 'boutons cachés sautés par la manette et le clavier');
+  panel.handleAction('up');
   panel.handleAction('confirm');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(calls[0].url, 'api/sync/enable');
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.headers['X-Clone90'], '1');
   assert.equal(calls[0].init.body, '{}');
-  assert.equal(panel.buttons[0].textContent, SYNC_BUTTONS.disable);
-  assert.equal(panel.buttons[1].textContent, SYNC_BUTTONS.changePassword);
+  assert.equal(share.attrs['aria-checked'], 'true');
+  assert.match(textOf(panel.element), /En marche/);
+  assert.match(textOf(panel.element), /Adresse du Mac :\s+https:\/\/192\.168\.1\.20:8443/);
+  assert.deepEqual([password, uploads, forget, cancel].map((b) => b.hidden), [false, false, false, true]);
+  assert.equal(password.textContent, SYNC_BUTTONS.changePassword);
+  share.listeners.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls[1].url, 'api/sync/disable', 'le même interrupteur éteint');
+});
+
+test('T57 panneau du Mac : « Oublier les téléphones associés » demande une confirmation, focus sur « Annuler » ; Annuler -> rien envoyé ; confirmer -> api/sync/forget', async () => {
+  const doc = fakeDoc();
+  const calls = [];
+  const fetchFn = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ ...STATUS, devices: 0 }) }; };
+  const panel = createSyncPanel({ fetchFn, initial: STATUS }, doc);
+  panel.open(doc.body);
+  const [, , , forget, cancel] = panel.buttons;
+  forget.listeners.click();
+  assert.equal(calls.length, 0, 'premier appui : rien envoyé');
+  assert.equal(cancel.hidden, false);
+  assert.equal(cancel.textContent, SYNC_BUTTONS.forgetCancel);
+  assert.equal(doc.activeElement, cancel, 'focus sur Annuler');
+  assert.equal(forget.textContent, SYNC_BUTTONS.forgetConfirm);
+  assert.ok(textOf(panel.element).includes(FORGET_CONFIRM_TEXT));
+  assert.match(FORGET_CONFIRM_TEXT, /ressaisir le mot de passe.*jeux déjà copiés restent.*Rien n'est effacé/);
+  panel.handleAction('confirm');
+  assert.equal(calls.length, 0, 'Annuler : rien envoyé');
+  assert.equal(cancel.hidden, true);
+  assert.equal(forget.textContent, SYNC_BUTTONS.forget);
+  forget.listeners.click();
+  forget.listeners.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.map((c) => c.url), ['api/sync/forget']);
+  assert.match(textOf(panel.element), /Téléphones oubliés/);
+  forget.listeners.click();
+  assert.equal(cancel.hidden, true, 'plus aucun téléphone : rien à confirmer');
 });
 
 test('T51 panneau du Mac : « Choisir le mot de passe » envoie le champ à api/sync/password puis le vide ; champ vide -> message, rien envoyé', async () => {

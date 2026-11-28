@@ -127,3 +127,27 @@ button[disabled], .back-button[disabled] { opacity: 0.5; cursor: not-allowed; }
 .library-panel[hidden] { display: none; }
 .library-panel > .muted:first-child { margin-top: 4px; }
 .library-files-block { margin-top: 8px; }
+
+/* T57 : synchro plus claire. Mac : interrupteur ON/OFF du partage (bouton role="switch" de js/ui/sync-panel.js) et état « En marche » / « Arrêté ». */
+.sync-switch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 12px; }
+.dialog-button.sync-switch { display: inline-flex; align-items: center; gap: 12px; background: var(--panel-2); color: var(--text); border: 1px solid var(--edge); box-shadow: none; } /* neutre : seul le curseur dit ON/OFF */
+.sync-switch::after { content: ''; flex: none; width: 46px; height: 26px; border-radius: 13px; background: var(--panel-3) radial-gradient(circle at 13px 50%, var(--text-muted) 9px, transparent 10px); border: 1px solid var(--edge); }
+.sync-switch[aria-checked="true"]::after { background: var(--accent) radial-gradient(circle at 33px 50%, var(--on-accent) 9px, transparent 10px); }
+.sync-state { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--edge); color: var(--text-muted); font-weight: 700; }
+.sync-state.is-on { border-color: var(--accent); color: var(--accent); }
+.sync-on-only[hidden], .sync-password-field[hidden] { display: none; }
+.sync-address code { font-size: 1.15em; color: var(--accent); }
+.sync-steps { margin: 4px 0 12px; padding-left: 1.5em; }
+.sync-steps li, .sync-steps p { margin: 0 0 6px; }
+div.sync-steps { padding-left: 0; }
+.sync-cert-box { margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: var(--round-sm); background: var(--panel-2); }
+/* Téléphone : résultat de « Rechercher le Mac » (trouvé en vert, introuvable avec les causes probables). */
+.sync-result { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--edge); border-left: 4px solid var(--accent); border-radius: var(--round-sm); background: var(--panel); }
+.sync-result.is-error { border-left-color: var(--danger-text); }
+.sync-result.is-error > p:first-child { margin: 0 0 6px; color: var(--danger-text); font-weight: 700; }
+.sync-causes { margin: 0; padding-left: 1.5em; }
+.sync-causes li { margin: 0 0 6px; }
+/* T57 : QR code du partage (Mac) : fond blanc imposé par la lecture des appareils photo. */
+.sync-qr { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin: 0 0 12px; }
+.sync-qr-image { flex: none; width: 220px; height: 220px; border-radius: var(--round-sm); background: var(--logo-plaque); }
+.sync-qr p { flex: 1 1 14em; margin: 0; }
