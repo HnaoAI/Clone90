@@ -49,14 +49,15 @@ test('T52 œil : masqué par défaut ; un appui affiche le mot de passe, un seco
 });
 
 test('T52 téléphone : « Associer » a l\'œil à côté du mot de passe (clavier et manette), désactivé avec le reste', () => {
-  const nodes = renderSyncSection({ pairing: null, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
+  const found = { status: 'found', mac: { url: 'https://192.168.1.20:8443', name: null }, paired: false }; // T57 : mot de passe après « Rechercher le Mac »
+  const nodes = renderSyncSection({ pairing: null, search: found, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
   const password = all(nodes).find((n) => n.attrs?.id === 'sync-password');
   const eye = all(nodes).find((n) => n.dataset?.navId === SYNC_NAV.showPassword);
   assert.equal(password.attrs.type, 'password', 'masqué par défaut');
   assert.equal(eye.dataset.nav, '');
   eye.listeners.click();
   assert.equal(password.attrs.type, 'text');
-  const busy = renderSyncSection({ pairing: null, disabled: true, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
+  const busy = renderSyncSection({ pairing: null, search: found, disabled: true, onPair() {}, onSyncNow() {}, onForget() {} }, fakeDoc());
   assert.equal(all(busy).find((n) => n.dataset?.navId === SYNC_NAV.showPassword).attrs.disabled, '');
 });
 

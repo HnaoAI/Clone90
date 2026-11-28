@@ -58,7 +58,7 @@ test('T55 CA2 boutons accessibles : aria-expanded, aria-controls vers le panneau
   assert.ok(inPanel(root, 'games', addGamesNavId('nes')));
   assert.ok(inPanel(root, 'games', 'links'), '« Depuis une page web » avec l\'ajout de jeux');
   assert.ok(inPanel(root, 'folder', SCAN_FOLDER_NAV_ID));
-  assert.ok(inPanel(root, 'sync', SYNC_NAV.pair));
+  assert.ok(inPanel(root, 'sync', SYNC_NAV.search), 'T57 : « Rechercher le Mac » d\'abord');
   assert.ok(inPanel(root, 'bios', ADD_BIOS_NAV_ID));
   assert.ok(inPanel(root, 'covers', FIND_COVERS_NAV_ID));
   assert.ok(inPanel(root, 'offline', PREPARE_OFFLINE_NAV_ID));

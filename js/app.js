@@ -39,7 +39,8 @@ import { clear } from './ui/dom.js';
 import { setGamepadMode, watchPointer } from './ui/input-mode.js';
 import { registerServiceWorker } from './pwa.js';
 import { readSyncPairing, pairWithMac, syncFromMac, sendGamesToMac, forgetSyncPairing, keepScreenOn } from './sync-client.js';
-import { describeUploadProgress } from './sync-plan.js';
+import { searchMac } from './sync-search.js';
+import { describeUploadProgress, readPairingLink } from './sync-plan.js';
 import { createSyncPanel, fetchSyncStatus } from './ui/sync-panel.js';
 import { SYNC_NAV } from './ui/sync-section.js';
 
@@ -97,6 +98,9 @@ async function main() {
   let libraryBusyText = null; // T40 : avancement de la recherche des pochettes
   let syncNotice = null; // T43 : résultat de la dernière synchronisation, affiché une fois dans « Mes fichiers »
   let openSyncNext = false; // T43 : le panneau des dossiers a demandé le panneau du partage
+  let syncSearch = null; // T57 : résultat du dernier « Rechercher le Mac » (gardé le temps de la page, rien d'enregistré)
+  let pendingQrSearch = null; // T57 : adresse du Mac à rechercher dès l'affichage de « Mes fichiers » (QR code scanné)
+  let syncQr = null; // T57 : {url, code} du QR code du Mac scanné (usage unique, gardé le temps de la page, jamais enregistré)
 
   /** Relit games.json et la bibliothèque locale (T27, après un ajout ou une suppression). Garde les données d'avant en cas d'échec. */
   async function reload() {
@@ -143,8 +147,9 @@ async function main() {
         onFindCovers: () => findCovers(FIND_COVERS_NAV_ID),
         offlineSupported: offlineEngineSupported(window), onPrepareOffline: () => prepareOffline(),
         // T43 : rubrique du téléphone seulement (sur le Mac, c'est le Mac qui partage)
-        sync: folderSettings ? null : { pairing: readSyncPairing(), message: syncMessage, onPair: (password, address) => pairAndSync(password, address), onSyncNow: () => syncNow(SYNC_NAV.now), onSend: () => sendToMac(),
-          onForget: () => { if (window.confirm('Oublier ce Mac ? Les fichiers déjà copiés restent sur ce téléphone.')) { forgetSyncPairing(); showLibrary(machine, SYNC_NAV.password); } } },
+        sync: folderSettings ? null : { pairing: readSyncPairing(), search: syncSearch, qr: Boolean(syncQr && syncSearch?.mac?.url === syncQr.url), message: syncMessage,
+          onSearch: (address) => findTheMac(address), onPair: (password) => pair({ password }), onPairQr: () => pair({ code: syncQr?.code ?? null }), onSyncNow: () => syncNow(SYNC_NAV.now), onSend: () => sendToMac(),
+          onForget: () => { if (window.confirm('Oublier ce Mac ? Les fichiers déjà copiés restent sur ce téléphone.')) { forgetSyncPairing(); syncSearch = null; showLibrary(machine, SYNC_NAV.search); } } },
         onAddBios: () => importFiles((file) => biosStoragePath(file.name, data.systems), ADD_BIOS_NAV_ID),
         onRemove: async (path) => {
           if (!window.confirm(`Supprimer ${path.split('/').pop()} de cet appareil ?`)) return;
@@ -190,14 +195,13 @@ async function main() {
       if (result.ready.length) requestPersistentStorage();
       showLibrary(machine, PREPARE_OFFLINE_NAV_ID, describeOfflineResult(result));
     }
-    /** T43 : association avec le Mac, puis première synchronisation. T51 : mot de passe seulement ; le Mac est cherché sur le Wi-Fi (avancement affiché). */
-    async function pairAndSync(password, address) {
+    /** T57 : « Rechercher le Mac » : recherche sur le Wi-Fi seulement sur ce bouton, avec avancement, puis résultat affiché (trouvé ou cause probable). */
+    async function findTheMac(address) {
       libraryBusy = true;
       libraryBusyText = 'Recherche du Mac sur le Wi-Fi…';
       render(null);
-      let paired;
       try {
-        paired = await pairWithMac({ password, address, onProgress: (p) => {
+        syncSearch = await searchMac({ address, onProgress: (p) => {
           libraryBusyText = p.total > 1 ? `Recherche du Mac sur le Wi-Fi : ${Math.round((100 * p.done) / p.total)} %…` : 'Recherche du Mac sur le Wi-Fi…';
           render(null);
         } });
@@ -205,8 +209,29 @@ async function main() {
         libraryBusy = false;
         libraryBusyText = null;
       }
-      if (!paired.ok) { syncNotice = paired.message; showLibrary(machine, paired.reason === 'address' ? SYNC_NAV.address : SYNC_NAV.password); return; }
-      await syncNow(SYNC_NAV.now);
+      const paired = Boolean(readSyncPairing()?.token);
+      showLibrary(machine, syncSearch.status === 'found' ? (paired ? SYNC_NAV.now : SYNC_NAV.password) : (paired ? SYNC_NAV.search : SYNC_NAV.address));
+    }
+    /** T51 : association au Mac trouvé, avec le mot de passe (T57 : ou le code du QR code). T57 : la synchronisation ne part pas toute seule, la personne touche « Synchroniser maintenant ». */
+    async function pair({ password = '', code = null }) {
+      libraryBusy = true;
+      libraryBusyText = 'Association avec le Mac…';
+      render(null);
+      let paired;
+      if (code !== null) syncQr = null; // usage unique : en cas d'échec, le mot de passe est proposé
+      try { paired = await pairWithMac({ password, code, mac: syncSearch?.status === 'found' ? syncSearch.mac : null }); } finally {
+        libraryBusy = false;
+        libraryBusyText = null;
+      }
+      if (!paired.ok) {
+        if (paired.reason === 'not-found') syncSearch = null;
+        syncNotice = paired.message;
+        showLibrary(machine, paired.reason === 'not-found' || !syncSearch ? SYNC_NAV.search : SYNC_NAV.password);
+        return;
+      }
+      syncSearch = null;
+      syncNotice = 'Associé. Touchez « Synchroniser maintenant » pour copier les jeux du Mac sur ce téléphone.';
+      showLibrary(machine, SYNC_NAV.now);
     }
     /** T43 : copie depuis le Mac avec avancement dans l'écran, puis nouveau rendu avec le résumé. */
     async function syncNow(returnFocus) {
@@ -225,7 +250,8 @@ async function main() {
       }
       if (result.changed) { requestPersistentStorage(); await reload(); }
       syncNotice = result.text;
-      showLibrary(machine, result.status === 'unpaired' ? SYNC_NAV.password : returnFocus);
+      syncSearch = null;
+      showLibrary(machine, result.status === 'unpaired' ? SYNC_NAV.search : returnFocus);
     }
     /** T44 : envoi des jeux du téléphone au Mac, avec avancement dans l'écran, puis nouveau rendu avec le résumé. */
     async function sendToMac() {
@@ -251,7 +277,8 @@ async function main() {
         libraryBusyText = null;
       }
       syncNotice = result.text;
-      showLibrary(machine, result.status === 'unpaired' ? SYNC_NAV.password : SYNC_NAV.send);
+      syncSearch = null;
+      showLibrary(machine, result.status === 'unpaired' ? SYNC_NAV.search : SYNC_NAV.send);
     }
     /** Copie les fichiers choisis dans la bibliothèque. `target(file)` : {path, known?} ou null (nom inutilisable). `covers` : jeux (T40). */
     async function importFiles(target, returnFocus, covers = false) {
@@ -306,6 +333,7 @@ async function main() {
       showLibrary(machine, SCAN_FOLDER_NAV_ID, describeFolderImport({ ...summary, copied }));
     }
     render(focusId ?? (machine ? addGamesNavId(machine) : LIBRARY_BACK_NAV_ID));
+    if (pendingQrSearch) { const address = pendingQrSearch; pendingQrSearch = null; findTheMac(address); } // T57 : ouvert par le QR code du Mac
     current = { onBack: () => router.navigate({ name: 'home' }) };
   }
 
@@ -393,7 +421,7 @@ async function main() {
     scheduleUpdateCheck(); // T47
   }
 
-  /** T43 (téléphone associé) : synchronisation sans clic à l'ouverture ; message seulement si quelque chose a changé ou échoué. Ne lève jamais. */
+  /** T43 (téléphone associé) : synchronisation sans clic à l'ouverture (T57 : seulement si le Mac a déjà été trouvé et associé, jamais de balayage) ; message seulement si quelque chose a changé ou échoué. Ne lève jamais. */
   async function autoSync() {
     if (folderSettings || !localSupported || !readSyncPairing()?.token) return;
     try {
@@ -418,10 +446,28 @@ async function main() {
     nav.focusById(initialFocusId(games, focus) ?? (localSupported ? ADD_LOCAL_NAV_ID : EMPTY_NAV_ID)); // T27 : sur téléphone, le bouton d'ajout
   }
 
+  /**
+   * T57 : Clone90 ouvert par le QR code du Mac. Le code est retiré de l'adresse (historique), puis le téléphone vérifie que ce Mac répond
+   * (scanner est le geste de la personne) et propose « Associer avec le QR code ». Rien n'est enregistré avant l'association.
+   */
+  async function openFromQr(link) {
+    history.replaceState(null, '', '#/fichiers');
+    syncQr = link;
+    syncSearch = null;
+    pendingQrSearch = link.url; // même chemin que « Rechercher le Mac » à cette adresse : avancement, puis résultat (trouvé ou cause probable)
+    await showLibrary(null, SYNC_NAV.search);
+  }
+
   function onRoute(route) {
     const target = resolveRoute(route, systems);
     markActiveTab(dock, activeTabFor(target.name));
-    if (target.name === 'library') { window.scrollTo(0, 0); showLibrary(target.machine); return; }
+    if (target.name === 'library') {
+      window.scrollTo(0, 0);
+      const link = target.link ? readPairingLink(target.link) : null;
+      if (link && !folderSettings) { openFromQr(link); return; }
+      showLibrary(target.machine);
+      return;
+    }
     if (target.name === 'links') { window.scrollTo(0, 0); showLinks(); return; }
     if (target.name === 'home') {
       if (route.name !== 'home') { location.replace('#/'); return; } // route inconnue : on réécrit le hash sans polluer l'historique

@@ -2,11 +2,12 @@
 // T51 : POST /api/sync/password ({password}, choisit ou change le mot de passe des téléphones ; remplace le code à 6 chiffres),
 // POST /api/sync/forget (oublier les téléphones), T44 : POST /api/sync/uploads-on et /api/sync/uploads-off (accepter ou non les jeux envoyés
 // par les téléphones associés). Corps `{}` seulement, sauf /api/sync/password.
+// T57 : en marche, l'état donne aussi le lien du QR code (`qr.link`, code à usage unique de 10 min) : il ne quitte jamais le Mac que par l'écran.
 // T51 : l'état dit aussi si un appareil du Wi-Fi vient de refuser le certificat du Mac (`certRejected`) : c'est la cause la plus fréquente de
 //   « Mac introuvable » sur le téléphone, et le téléphone ne peut pas la voir lui-même.
 // Branchée par serve.mjs, comme settings-api.mjs, et soumise aux MÊMES contrôles (checkRequestOrigin : Host localhost, Origin, X-Clone90) :
 // seul le navigateur du Mac peut activer le partage ou afficher un code. Le serveur de partage lui-même est dans sync-server.mjs.
-// INVARIANT (sécurité) : rien n'est ouvert au réseau local tant que la personne n'a pas cliqué « Activer le partage » (état gardé dans
+// INVARIANT (sécurité) : rien n'est ouvert au réseau local tant que la personne n'a pas cliqué « Activer le partage » (T57 : interrupteur « Partage avec le téléphone ») (état gardé dans
 //   clone90.sync.json, repris au lancement suivant de Clone90) ; « Arrêter le partage » ferme le port. T44 : la réception des jeux du
 //   téléphone est éteinte par défaut et ne s'allume que par « Accepter les jeux du téléphone » sur le Mac.
 import { hostname as osHostname, networkInterfaces } from 'node:os';
@@ -16,7 +17,8 @@ import { ensureCertificates, localName } from './sync-cert.mjs';
 import { createSyncHandler, startSyncServer, readSystemIds, readBiosFiles } from './sync-server.mjs';
 import { readLocalSettings } from './local-settings.mjs';
 import { runGenerate } from './generate-games.mjs';
-import { SYNC_PORT, isSyncPassword, PASSWORD_MIN_LENGTH } from '../js/sync-plan.js';
+import { SYNC_PORT, isSyncPassword, PASSWORD_MIN_LENGTH, pairingLink } from '../js/sync-plan.js';
+import { CLONE90_SITE_URL } from '../js/config.js';
 
 const ROUTES = ['/api/sync', '/api/sync/enable', '/api/sync/disable', '/api/sync/password', '/api/sync/forget', '/api/sync/uploads-on', '/api/sync/uploads-off'];
 /** T51 : durée pendant laquelle le Mac signale qu'un appareil a refusé son certificat. */
@@ -100,9 +102,13 @@ export async function createSyncController({ root, enabled, getPort, syncPort = 
   /** État affiché sur le Mac. */
   async function status() {
     if (server) await refreshTls().catch(() => {});
+    const addresses = server ? getAddresses().map((a) => `https://${a}:${syncPort}`) : [];
+    // T57 : QR code du partage (lien vers Clone90 sur le téléphone, avec l'adresse du Mac et un code à usage unique), seulement en marche.
+    const qr = server && addresses.length && pairing.qrCode ? pairing.qrCode() : null;
+    const qrLink = qr ? pairingLink(CLONE90_SITE_URL, addresses[0], qr.code) : null;
     return {
       enabled: pairing.enabled, running: Boolean(server), port: syncPort, acceptUploads: pairing.acceptUploads === true,
-      addresses: server ? getAddresses().map((a) => `https://${a}:${syncPort}`) : [],
+      addresses, qr: qrLink ? { link: qrLink, expiresAt: qr.expiresAt } : null,
       name: localName(getHostname()), hasPassword: pairing.hasPassword, lockedUntil: pairing.lockedUntil,
       certRejected: server && certRejected && now() - certRejected.at < CERT_REJECTED_SHOWN_MS ? certRejected.address : null,
       devices: pairing.deviceCount, error,
@@ -159,6 +165,7 @@ export async function createSyncController({ root, enabled, getPort, syncPort = 
             if (!server && await startServer()) await pairing.setEnabled(true);
           } else if (path === '/api/sync/disable') {
             await stopServer();
+            pairing.dropQrCode?.();
             await pairing.setEnabled(false);
             error = null;
           } else if (path === '/api/sync/uploads-on' || path === '/api/sync/uploads-off') {

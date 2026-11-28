@@ -1,11 +1,11 @@
-// Recette T43 « synchronisation Mac -> téléphone par le Wi-Fi », T51 « synchro par mot de passe » : vrai navigateur, vrai serveur de partage
+// Recette T43 « synchronisation Mac -> téléphone par le Wi-Fi », T51 « synchro par mot de passe », T57 « interrupteur et Rechercher le Mac » : vrai navigateur, vrai serveur de partage
 // HTTPS (vrai certificat openssl), vraie bibliothèque IndexedDB et vrai service worker du téléphone. Montage autonome :
 // - « Mac » : Clone90 avec l'API locale (createSettingsApi + sync-api, comme serve.mjs sur macOS), dossier roms/ et bios/ factices ;
 // - « téléphone » : Clone90 sans roms/ ni API (comme GitHub Pages), Pixel 7.
 // Le conteneur de test n'a pas d'adresse privée : le « Mac » est à 192.168.1.93 (puis 192.168.1.94), port 8443 ; Playwright relaie cette
 // adresse vers le serveur de partage (127.0.0.1) avec l'autorité du Mac (comme le certificat installé sur le téléphone ; `ignoreHTTPSErrors` ne
 // sert qu'au relais) ; les autres adresses du réseau local et les noms .local ne répondent pas (comme un Wi-Fi sans autre Mac).
-// T51 : le téléphone ne saisit QUE le mot de passe et trouve le Mac en balayant le réseau ; un vrai Chromium sans l'autorité refuse le
+// T51 : le téléphone ne saisit QUE le mot de passe et trouve le Mac en balayant le réseau (T57 : sur « Rechercher le Mac » seulement) ; un vrai Chromium sans l'autorité refuse le
 // certificat et le Mac le signale.
 // Usage : PLAYWRIGHT_PATH=... node tests/recette/synchro.mjs [dossier de captures]
 import { cp, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
@@ -89,7 +89,14 @@ async function reopenSharePanel(mac) {
   await mac.getByRole('button', { name: 'Fermer' }).click();
   await mac.locator('[data-nav-id="folders"]').click();
   await mac.getByRole('button', { name: 'Partager avec le téléphone' }).click();
-  await mac.getByText('Partage actif sur le Wi-Fi.').waitFor({ timeout: 5000 });
+  await mac.locator('.sync-state.is-on').waitFor({ timeout: 5000 });
+}
+
+/** T55 : « Mes fichiers » est en rubriques repliables : ouvre « Synchroniser avec le Mac » si elle est fermée. */
+async function openSync(page) {
+  const toggle = page.locator('[aria-controls="library-panel-sync"]');
+  await toggle.waitFor();
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
 }
 
 const storedKeys = (page) => page.evaluate(() => new Promise((resolve) => {
@@ -107,14 +114,22 @@ try {
   await mac.goto(`${MAC}/index.html`);
   await mac.locator('[data-nav-id="folders"]').click();
   await mac.getByRole('button', { name: 'Partager avec le téléphone' }).click();
-  await mac.getByText('rien n\'est ouvert au réseau').waitFor({ timeout: 5000 });
+  await mac.getByText('Rien n\'est ouvert au réseau').waitFor({ timeout: 5000 });
   verdict('T43-panneau-texte-securite', /lecture seule/.test(await mac.locator('#sync-info').textContent()), '');
-  await mac.getByRole('button', { name: 'Activer le partage' }).click();
-  await mac.getByText('Partage actif sur le Wi-Fi.').waitFor({ timeout: 30000 });
+  // T57 : interrupteur ON/OFF, état « Arrêté », rien d'autre que l'interrupteur et « Fermer ».
+  const share = mac.getByRole('switch', { name: 'Partage avec le téléphone' });
+  verdict('T57-interrupteur-arrete', await share.getAttribute('aria-checked') === 'false' && (await mac.locator('.sync-state').textContent()) === 'Arrêté'
+    && await mac.locator('#sync-password').isHidden() && await mac.getByRole('button', { name: 'Oublier les téléphones associés' }).isHidden()
+    && await mac.getByText('Adresse du Mac').count() === 0, '');
+  await shot(mac, 'mac-0-arrete');
+  await share.click();
+  await mac.locator('.sync-state.is-on').waitFor({ timeout: 30000 });
+  verdict('T57-interrupteur-en-marche', await share.getAttribute('aria-checked') === 'true' && (await mac.locator('.sync-state').textContent()) === 'En marche'
+    && await mac.locator('.sync-steps li').count() === 3 && await mac.getByText('Une seule fois, sur Android : installer le certificat du Mac').isVisible(), '');
   verdict('T43-adresse-affichee', await mac.getByText(`https://${LAN}:${SYNC_PORT}`).count() > 0, '');
   verdict('T43-port-ouvert', await portOpen(SYNC_PORT), '');
   // T51 : mot de passe choisi une fois sur le Mac, jamais gardé en clair.
-  verdict('T51-mac-sans-mot-de-passe', await mac.getByText('Aucun mot de passe').count() > 0, '');
+  verdict('T51-mac-sans-mot-de-passe', await mac.getByText('Choisissez un mot de passe').count() > 0, '');
   await mac.getByRole('button', { name: 'Choisir le mot de passe' }).click();
   await mac.getByText('Saisissez d\'abord le mot de passe').waitFor({ timeout: 5000 });
   await mac.locator('#sync-password').fill(PASSWORD);
@@ -138,7 +153,8 @@ try {
   verdict('T51-mac-signale-certificat-refuse', warning.some((t) => /127\.0\.0\.1\) a refusé le certificat/.test(t)), warning.join(' | '));
   await shot(mac, 'mac-2-certificat-refuse');
 
-  // 2. Téléphone : mot de passe seulement (aucune adresse) : mauvais refusé, puis association et première synchronisation.
+  // 2. Téléphone : T57 « Rechercher le Mac » (aucune adresse) : Mac trouvé par balayage, puis mot de passe : mauvais refusé, puis association ;
+  //    la synchronisation ne part que sur « Synchroniser maintenant ».
   const phoneContext = await browser.newContext({ ...pw.devices['Pixel 7'], ignoreHTTPSErrors: true });
   const outside = [];
   phoneContext.on('request', (r) => { const u = new URL(r.url()); if (u.origin !== PHONE && !isLocalTarget(u)) outside.push(r.url()); });
@@ -149,28 +165,47 @@ try {
   await phone.goto(`${PHONE}/index.html`);
   await phone.evaluate(() => navigator.serviceWorker.ready);
   await phone.goto(`${PHONE}/index.html#/fichiers`);
+  await openSync(phone);
   verdict('T51-guide-certificat', await phone.getByText('Première fois : installer le certificat du Mac').count() === 1
     && await phone.locator('.sync-guide li').count() === 5, '');
-  await shot(phone, 'telephone-0-mot-de-passe');
+  verdict('T57-pas-de-recherche-sans-clic', lanLog.length === 0 && await phone.locator('#sync-password').count() === 0, lanLog.join(', '));
+  await shot(phone, 'telephone-0-rechercher');
+  // T57 : adresse saisie où rien ne répond -> introuvable, avec la cause probable ; rien d'enregistré.
+  await phone.locator('#sync-address').fill('192.168.1.77');
+  await phone.getByRole('button', { name: 'Rechercher le Mac' }).click();
+  await phone.locator('.sync-result.is-error').waitFor({ timeout: 60000 });
+  const lost = await phone.locator('.sync-result.is-error').textContent();
+  verdict('T57-introuvable-cause-probable', /✗ .*192\.168\.1\.77.*certificat/.test(lost) && await phone.evaluate(() => localStorage.getItem('clone90-sync')) === null, lost);
+  await shot(phone, 'telephone-0b-introuvable');
+  await phone.locator('#sync-address').fill('');
+  const t0 = Date.now();
+  verdict('T51-adresse-vide', (await phone.locator('#sync-address').inputValue()) === '', '');
+  await phone.getByRole('button', { name: 'Rechercher le Mac' }).click();
+  await phone.locator('.sync-result.is-found[role="status"]').waitFor({ timeout: 60000 });
+  const foundText = await phone.locator('.sync-result.is-found[role="status"]').textContent();
+  verdict('T57-mac-trouve-affiche', /✓ Mac trouvé : mac-de-recette \(https:\/\/192\.168\.1\.93:8443\)/.test(foundText), foundText);
+  verdict('T51-duree-recherche', Date.now() - t0 < 30000, `${Date.now() - t0} ms`);
+  verdict('T51-trouve-par-balayage', lanLog.includes('GET /sync/hello') && lanLog.some((l) => l.startsWith('ABSENT 192.168.1.')), `${lanLog.length} demandes`);
+  await shot(phone, 'telephone-1-mac-trouve');
   await phone.locator('#sync-password').fill('pas-le-bon');
   await phone.getByRole('button', { name: 'Associer' }).click();
   await phone.locator('.library-notice').waitFor({ timeout: 60000 });
   const wrong = await phone.locator('.library-notice').textContent();
   verdict('T51-mauvais-mot-de-passe', /Mot de passe incorrect\. Encore 4 essais/.test(wrong), wrong);
-  verdict('T51-trouve-par-balayage', lanLog.includes('GET /sync/hello') && lanLog.some((l) => l.startsWith('ABSENT 192.168.1.')), `${lanLog.length} demandes`);
-  const t0 = Date.now();
+  const scanned = lanLog.length;
   await phone.locator('#sync-password').fill(PASSWORD);
-  verdict('T51-adresse-vide', (await phone.locator('#sync-address').inputValue()) === '', '');
   await phone.getByRole('button', { name: 'Associer' }).click();
+  await phone.getByText('Associé. Touchez « Synchroniser maintenant »').waitFor({ timeout: 20000 });
+  verdict('T57-associer-sans-balayage-ni-synchro', lanLog.slice(scanned).every((l) => /pair$/.test(l)) && (await storedKeys(phone)).length === 0, lanLog.slice(scanned).join(', '));
+  await phone.getByRole('button', { name: 'Synchroniser maintenant' }).click();
   await phone.getByText('copiés depuis le Mac').waitFor({ timeout: 60000 });
-  verdict('T51-duree-recherche', Date.now() - t0 < 30000, `${Date.now() - t0} ms`);
   const first = await phone.locator('.library-notice').textContent();
   verdict('T43-premiere-synchro', /8 fichiers copiés depuis le Mac/.test(first), first);
   const keys = await storedKeys(phone);
   const expected = ['bios/neogeo.zip', 'bios/samples/mslug.zip', 'bios/syscard3.pce', 'roms/amiga/Leander.adf', 'roms/clone90-logos/nes.svg', 'roms/nes/Ancien.nes', 'roms/nes/Mario.nes', 'roms/nes/Mario.png'];
   verdict('T43-fichiers-ranges', JSON.stringify(keys) === JSON.stringify(expected), keys.join(', '));
   verdict('T51-associe-nom-du-mac', await phone.getByText('mac-de-recette', { exact: true }).count() > 0, '');
-  await shot(phone, 'telephone-1-mes-fichiers');
+  await shot(phone, 'telephone-2-mes-fichiers');
 
   // 3. Jeu servi par le service worker depuis le téléphone, tuile avec pochette.
   const served = await phone.evaluate(async () => (await fetch('roms/nes/Mario.nes')).text());
@@ -182,7 +217,7 @@ try {
   await phone.waitForFunction(() => [...document.querySelectorAll('.game-cover img')].every((i) => i.complete));
   const mario = await phone.locator('.game-tile[aria-label="Mario"] .game-cover > img').evaluate((img) => img.naturalWidth > 0).catch(() => false);
   verdict('T43-pochette-tuile', mario, '');
-  await shot(phone, 'telephone-2-grille-nes');
+  await shot(phone, 'telephone-3-grille-nes');
 
   // 4. Mac : un jeu ajouté, un jeu supprimé ; le téléphone rouvre Clone90 et se met à jour tout seul.
   await writeFile(join(macRoot, 'roms/nes/Zelda.nes'), 'NES-ZELDA');
@@ -200,20 +235,65 @@ try {
   verdict('T43-synchro-ouverture', /1 fichier copié depuis le Mac.*1 fichier retiré/.test(auto), auto);
   const keys2 = await storedKeys(reopened);
   verdict('T43-ajout-et-retrait', keys2.includes('roms/nes/Zelda.nes') && !keys2.includes('roms/nes/Ancien.nes'), keys2.join(', '));
-  await shot(reopened, 'telephone-3-ouverture');
+  await shot(reopened, 'telephone-4-ouverture');
 
-  // T51 : la box donne une autre adresse au Mac : « Synchroniser maintenant » le retrouve (balayage) et garde la nouvelle adresse.
+  // T51 : la box donne une autre adresse au Mac. T57 : « Synchroniser maintenant » ne balaie plus et renvoie vers « Rechercher le Mac »,
+  // qui le retrouve et garde la nouvelle adresse.
   LAN = '192.168.1.94';
   await reopened.goto(`${PHONE}/index.html#/fichiers`);
+  await openSync(reopened);
+  const beforeNow = lanLog.length;
   await reopened.getByRole('button', { name: 'Synchroniser maintenant' }).click();
   await reopened.locator('.library-notice').waitFor({ timeout: 60000 });
-  const movedText = await reopened.locator('.library-notice').textContent();
+  const lostText = await reopened.locator('.library-notice').textContent();
+  verdict('T57-synchro-sans-balayage', /Rechercher le Mac/.test(lostText) && lanLog.slice(beforeNow).filter((l) => l.startsWith('ABSENT 192.168.0.')).length === 0, lostText);
+  await reopened.getByRole('button', { name: 'Rechercher le Mac' }).click();
+  await reopened.locator('.sync-result[role="status"]').waitFor({ timeout: 60000 });
   const savedUrl = await reopened.evaluate(() => JSON.parse(localStorage.getItem('clone90-sync')).url);
-  verdict('T51-mac-retrouve-nouvelle-adresse', savedUrl === 'https://192.168.1.94:8443' && !/introuvable/.test(movedText), `${savedUrl} ; ${movedText}`);
+  const movedText = await reopened.locator('.sync-result[role="status"]').textContent();
+  verdict('T51-mac-retrouve-nouvelle-adresse', savedUrl === 'https://192.168.1.94:8443' && /✓ Mac trouvé/.test(movedText), `${savedUrl} ; ${movedText}`);
+  await reopened.getByRole('button', { name: 'Synchroniser maintenant' }).click();
+  await reopened.locator('.library-notice').waitFor({ timeout: 60000 });
+  verdict('T57-synchro-apres-recherche', !/Rechercher le Mac/.test(await reopened.locator('.library-notice').textContent()), '');
+
+  // T57 : « Oublier les téléphones associés » demande une confirmation, focus sur « Annuler ».
+  await reopenSharePanel(mac);
+  await mac.getByRole('button', { name: 'Oublier les téléphones associés' }).click();
+  const cancelFocused = await mac.evaluate(() => document.activeElement?.textContent) === 'Annuler';
+  await shot(mac, 'mac-3-confirmer-oubli');
+  await mac.getByRole('button', { name: 'Annuler' }).click();
+  const stillPaired = JSON.parse(await readFile(join(macRoot, 'clone90.sync.json'), 'utf8')).devices?.length > 0;
+  verdict('T57-oublier-confirmation', cancelFocused && stillPaired && await mac.getByRole('button', { name: 'Annuler' }).isHidden(), `focus Annuler ${cancelFocused}, associé ${stillPaired}`);
+
+  // T57 : QR code du Mac : un autre téléphone, sans rien saisir, ouvre le lien du QR code et s'associe.
+  await reopenSharePanel(mac);
+  verdict('T57-qr-affiche', await mac.locator('img.sync-qr-image').isVisible(), '');
+  await shot(mac, 'mac-4-qr-code');
+  const qrLink = await mac.evaluate(async () => (await (await fetch('api/sync', { headers: { 'X-Clone90': '1' } })).json()).qr?.link);
+  verdict('T57-qr-lien', new RegExp(`^https://hnaoai\\.github\\.io/Clone90/#/fichiers\\?mac=192\\.168\\.1\\.94%3A${SYNC_PORT}&code=[0-9a-f]{32}$`).test(qrLink ?? ''), qrLink);
+  const qrContext = await browser.newContext({ ...pw.devices['Pixel 7'], ignoreHTTPSErrors: true });
+  await qrContext.route('https://cdn.emulatorjs.org/**', (r) => r.abort());
+  const qrLog = [];
+  await relayLan(qrContext, qrLog);
+  const qrPhone = await qrContext.newPage();
+  // Le « Mac » de la recette partage sur le port ${SYNC_PORT} ; le relais du réseau local, comme le vrai Mac, répond sur 8443.
+  await qrPhone.goto(`${PHONE}/index.html${new URL(qrLink).hash.replace(`%3A${SYNC_PORT}`, '%3A8443')}`);
+  await qrPhone.getByRole('button', { name: 'Associer avec le QR code' }).waitFor({ timeout: 30000 });
+  verdict('T57-qr-code-retire-de-l-adresse', !(await qrPhone.evaluate(() => location.hash)).includes('code='), await qrPhone.evaluate(() => location.hash));
+  verdict('T57-qr-sans-balayage', qrLog.filter((l) => l.startsWith('ABSENT ')).length === 0, qrLog.join(', '));
+  await shot(qrPhone, 'telephone-5-qr-code');
+  await qrPhone.getByRole('button', { name: 'Associer avec le QR code' }).click();
+  await qrPhone.getByText('Associé. Touchez « Synchroniser maintenant »').waitFor({ timeout: 20000 });
+  const qrSaved = await qrPhone.evaluate(() => JSON.parse(localStorage.getItem('clone90-sync') ?? 'null'));
+  verdict('T57-qr-associe', /^[0-9a-f]{64}$/.test(qrSaved?.token ?? '') && qrSaved.url === 'https://192.168.1.94:8443', qrSaved?.url);
+  const reused = await qrPhone.evaluate(async (link) => (await fetch(`https://192.168.1.94:8443/sync/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: new URLSearchParams(new URL(link).hash.split('?')[1]).get('code') }) })).status, qrLink);
+  verdict('T57-qr-usage-unique', reused === 403, String(reused));
+  await qrContext.close();
 
   // 5. Mac éteint (partage arrêté) : le téléphone garde ses jeux, aucune erreur à l'ouverture.
-  await mac.getByRole('button', { name: 'Arrêter le partage' }).click();
-  await mac.getByText('rien n\'est ouvert au réseau').waitFor({ timeout: 5000 });
+  await mac.getByRole('switch', { name: 'Partage avec le téléphone' }).click();
+  await mac.getByText('Rien n\'est ouvert au réseau').waitFor({ timeout: 5000 });
   verdict('T43-ferme-apres-arret', !(await portOpen(SYNC_PORT)), '');
   await reopened.close();
   const offline = await phoneContext.newPage();

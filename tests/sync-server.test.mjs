@@ -7,7 +7,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPairing, readSyncState, SYNC_STATE_FILE } from '../scripts/sync-pairing.mjs';
+import { createPairing, readSyncState, SYNC_STATE_FILE, QR_CODE_MS } from '../scripts/sync-pairing.mjs';
 import { ensureCertificates, serverAltNames, SYNC_CERT_DIR, CA_NAME } from '../scripts/sync-cert.mjs';
 import { createSyncHandler, startSyncServer, buildManifest, HELP_PAGE, isCertificateRejection } from '../scripts/sync-server.mjs';
 import { createSyncController } from '../scripts/sync-api.mjs';
@@ -405,4 +405,60 @@ test('T43 commande : openssl absent ou port occupé -> message français, partag
   assert.equal((await readSyncState(root)).enabled, false);
   const { c: busyPort } = await controller({ start: async () => { throw Object.assign(new Error('x'), { code: 'EADDRINUSE' }); } });
   assert.match((await call(busyPort, 'POST', '/api/sync/enable', LOCAL(8080))).body.error, /8443 est déjà utilisé/);
+});
+
+// --- T57 : QR code du partage ---
+test('T57 QR code : code de 128 bits, même code tant qu\'il est valable, 10 min, usage unique, jeton remis même sans mot de passe', async () => {
+  let now = 1000;
+  const pairing = await createPairing({ root: await tempRoot(), now: () => now, makeToken: () => 'c'.repeat(64) });
+  const first = pairing.qrCode();
+  assert.match(first.code, /^[0-9a-f]{32}$/);
+  assert.equal(first.expiresAt, 1000 + QR_CODE_MS);
+  assert.equal(pairing.qrCode().code, first.code, 'même code');
+  assert.deepEqual(await pairing.tryQrCode(first.code), { token: 'c'.repeat(64) });
+  assert.equal(pairing.isValidToken('c'.repeat(64)), true);
+  assert.equal((await pairing.tryQrCode(first.code)).error, 'expired', 'usage unique');
+  const second = pairing.qrCode();
+  assert.notEqual(second.code, first.code);
+  now += QR_CODE_MS;
+  assert.equal((await pairing.tryQrCode(second.code)).error, 'expired', '10 minutes');
+  pairing.qrCode();
+  pairing.dropQrCode();
+  assert.equal((await pairing.tryQrCode(second.code)).error, 'expired', 'partage arrêté');
+});
+
+test('T57 QR code : mauvais code compté comme un mauvais mot de passe (blocage après 5)', async () => {
+  const pairing = await createPairing({ root: await tempRoot() });
+  const { code } = pairing.qrCode();
+  const wrong = code.replace(/^./, (c) => (c === '0' ? '1' : '0'));
+  for (let i = 1; i < 5; i++) assert.deepEqual(await pairing.tryQrCode(wrong), { error: 'wrong-code', triesLeft: 5 - i });
+  assert.equal((await pairing.tryQrCode(wrong)).error, 'locked');
+  assert.equal((await pairing.tryQrCode(code)).error, 'locked', 'même le bon code pendant le blocage');
+});
+
+test('T57 serveur : POST /sync/pair {code} -> jeton ; code mal formé -> 400 ; code périmé ou faux -> 403 avec message', { skip: !hasOpenssl && 'openssl absent' }, async () => {
+  const s = await startShared();
+  try {
+    const post = (body) => s.request('/sync/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const { code } = s.pairing.qrCode();
+    const ok = await post({ code });
+    assert.equal(ok.status, 200);
+    assert.equal(s.pairing.isValidToken(JSON.parse(ok.text).token), true);
+    const again = await post({ code });
+    assert.equal(again.status, 403);
+    assert.match(JSON.parse(again.text).message, /plus valable.*nouveau QR code/);
+    assert.equal((await post({ code: 'x' })).status, 400);
+    assert.equal((await post({ code, password: 'mot-de-passe' })).status, 400, 'un seul des deux');
+  } finally { await s.close(); }
+});
+
+test('T57 commande : QR code seulement en marche, lien vers Clone90 avec l\'adresse du Mac et le code dans le fragment ; arrêté -> plus de code', async () => {
+  const { c } = await controller();
+  assert.equal((await call(c, 'GET', '/api/sync', LOCAL(8080))).body.qr, null);
+  const on = await call(c, 'POST', '/api/sync/enable', LOCAL(8080));
+  const { link, expiresAt } = on.body.qr;
+  assert.match(link, /^https:\/\/hnaoai\.github\.io\/Clone90\/#\/fichiers\?mac=192\.168\.1\.20%3A8443&code=[0-9a-f]{32}$/);
+  assert.ok(expiresAt > Date.now());
+  assert.equal((await call(c, 'GET', '/api/sync', LOCAL(8080))).body.qr.link, link, 'même code à la réouverture');
+  assert.equal((await call(c, 'POST', '/api/sync/disable', LOCAL(8080))).body.qr, null);
 });

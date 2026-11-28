@@ -91,6 +91,13 @@ const watchToasts = (page) => page.addInitScript(() => {
     .observe(document, { subtree: true, childList: true, characterData: true });
 });
 
+/** T55 : « Mes fichiers » est en rubriques repliables : ouvre « Synchroniser avec le Mac » si elle est fermée. */
+async function openSync(page) {
+  const toggle = page.locator('[aria-controls="library-panel-sync"]');
+  await toggle.waitFor();
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+}
+
 const browser = await pw.chromium.launch();
 try {
   // 1. Mac : partage activé, réception des jeux ÉTEINTE par défaut, mot de passe (T51).
@@ -100,8 +107,8 @@ try {
   await mac.goto(`${MAC}/index.html`);
   await mac.locator('[data-nav-id="folders"]').click();
   await mac.getByRole('button', { name: 'Partager avec le téléphone' }).click();
-  await mac.getByRole('button', { name: 'Activer le partage' }).click();
-  await mac.getByText('Partage actif sur le Wi-Fi.').waitFor({ timeout: 30000 });
+  await mac.getByRole('switch', { name: 'Partage avec le téléphone' }).click(); // T57 : interrupteur
+  await mac.locator('.sync-state.is-on').waitFor({ timeout: 30000 });
   verdict('T44-reception-eteinte-par-defaut', await mac.getByText('Ce Mac n\'accepte pas les jeux des téléphones.').count() === 1
     && await mac.getByRole('button', { name: 'Accepter les jeux du téléphone' }).count() === 1, '');
   verdict('T44-texte-securite', /AJOUTER ses jeux, BIOS et pochettes.*sans jamais remplacer/.test(await mac.locator('#sync-info').textContent()), '');
@@ -127,14 +134,17 @@ try {
   await phone.goto(`${PHONE}/index.html`);
   await phone.evaluate(() => navigator.serviceWorker.ready);
   await phone.goto(`${PHONE}/index.html#/fichiers`);
+  await openSync(phone);
   await phone.locator('#sync-address').waitFor();
   await putLocal(phone, [['roms/nes/Perso.nes', 'NES-PERSO-TEL'], ['roms/nes/Doublon.nes', 'NES-DOUBLON-TEL'], ['roms/nes/Perso.png', [...COVER]], ['bios/tel.bin', 'BIOS-TEL']]);
   await phone.locator('#sync-address').fill(`${LAN}:${SYNC_PORT}`);
+  await phone.getByRole('button', { name: 'Rechercher le Mac' }).click(); // T57 : recherche, puis mot de passe
   await phone.locator('#sync-password').fill('mot-de-passe-du-mac');
   const phoneHidden = await phone.locator('#sync-password').getAttribute('type') === 'password';
   await phone.getByRole('button', { name: 'Afficher le mot de passe' }).click();
   verdict('T52-oeil-telephone', phoneHidden && await phone.locator('#sync-password').getAttribute('type') === 'text', '');
   await phone.getByRole('button', { name: 'Associer' }).click();
+  await phone.getByRole('button', { name: 'Synchroniser maintenant' }).click(); // T57 : la synchronisation ne part que sur ce bouton
   await phone.getByText('copié depuis le Mac').waitFor({ timeout: 20000 });
   const send = phone.getByRole('button', { name: 'Envoyer mes jeux au Mac' });
   verdict('T44-bouton-apres-association', await send.count() === 1, '');
@@ -148,7 +158,7 @@ try {
   // 4. Mac : « Accepter les jeux du téléphone ».
   await mac.getByRole('button', { name: 'Accepter les jeux du téléphone' }).click();
   await mac.getByRole('button', { name: 'Ne plus accepter les jeux du téléphone' }).waitFor({ timeout: 5000 });
-  verdict('T44-reception-allumee', await mac.getByText(/Ce Mac accepte les jeux et pochettes envoyés/).count() === 1, '');
+  verdict('T44-reception-allumee', await mac.getByText(/Ce Mac accepte les jeux, BIOS et pochettes envoyés/).count() === 1, '');
   await shot(mac, 'mac-1-accepter');
 
   // 5. Téléphone : envoi ; le jeu nouveau, le BIOS (T53) puis la pochette partent, le doublon de nom est signalé.
@@ -191,6 +201,7 @@ try {
   // 9. T52 : un jeu Neo Geo de 3 Mo et le BIOS neogeo.zip rangé avec les jeux : avancement en Mo affiché, BIOS jamais envoyé.
   await putLocal(reopened, [['roms/neogeo/bstars.zip', [...Buffer.alloc(3 * 1024 * 1024, 7)]], ['roms/neogeo/neogeo.zip', 'BIOS-NEOGEO']]);
   await reopened.goto(`${PHONE}/index.html#/fichiers`);
+  await openSync(reopened);
   await reopened.evaluate(() => {
     window.__busy = [];
     new MutationObserver(() => { for (const n of document.querySelectorAll('body *')) { const t = n.textContent; if (/^Envoi au Mac : \d/.test(t ?? '') && n.children.length === 0) window.__busy.push(t); } })

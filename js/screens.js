@@ -22,7 +22,9 @@ export function visibleSystems(systems, games, maxWave = MAX_VISIBLE_WAVE) {
  */
 export function resolveRoute(route, systems) {
   if (route.name === 'links') return { name: 'links' }; // T34
-  if (route.name === 'library') return { name: 'library', machine: systems.some((s) => s.id === route.machine) ? route.machine : null }; // T27
+  if (route.name === 'library') { // T27 ; T57 : `link` = lien du QR code du partage
+    return { name: 'library', machine: systems.some((s) => s.id === route.machine) ? route.machine : null, ...(route.link && { link: route.link }) };
+  }
   if (route.name !== 'system') return { name: 'home' };
   const machine = systems.find((s) => s.id === route.system);
   return machine ? { name: 'system', system: route.system, focus: route.focus ?? null, machine } : { name: 'home' };

@@ -26,6 +26,12 @@ export function ejsDataUrl(version = EJS_CDN_VERSION) {
 /** URL du CDN pour la version par défaut. */
 export const EJS_CDN_URL = ejsDataUrl();
 
+/**
+ * T57 : adresse publique de Clone90 (GitHub Pages), ouverte par le téléphone qui scanne le QR code du partage affiché sur le Mac.
+ * Les paramètres du QR code sont dans le fragment (#...) : jamais envoyés à GitHub.
+ */
+export const CLONE90_SITE_URL = 'https://hnaoai.github.io/Clone90/';
+
 /** Fichiers de données, relatifs à la page. */
 export const SYSTEMS_URL = 'systems.json';
 export const GAMES_URL = 'games.json';

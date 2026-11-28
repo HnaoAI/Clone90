@@ -1,6 +1,6 @@
 // Serveur de partage Mac <-> téléphone (T43, T44) : HTTPS sur le réseau local (port 8443), réservé aux téléphones associés.
 // Routes : GET / (page d'aide), GET /clone90-ca.crt (autorité à installer sur le téléphone), T51 : GET /sync/hello (« je suis un Mac
-// Clone90 » + nom .local, sans jeton, pour que le téléphone trouve le Mac), POST /sync/pair ({password} -> {token}),
+// Clone90 » + nom .local, sans jeton, pour que le téléphone trouve le Mac), POST /sync/pair ({password} -> {token} ; T57 : ou {code} du QR code),
 // GET /sync/manifest (liste des jeux, pochettes, logos et BIOS, + `uploads` : réception permise), GET /sync/file?path=... (un fichier),
 // T44 : POST /sync/upload?path=roms/<machine>/<fichier> (un jeu ou une pochette du téléphone ; T53 : ou bios/<fichier>, voir sync-upload.mjs). Démarré par sync-api.mjs.
 // Dépend de js/sync-plan.js (fichiers partagés, partagé avec le téléphone), sync-pairing.mjs (mot de passe, jetons), sync-upload.mjs, local-settings.mjs.
@@ -12,7 +12,7 @@ import https from 'node:https';
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { syncTargetPath, SYNC_ROUTES, isSyncPassword, PASSWORD_MAX_LENGTH, declaredBiosFiles } from '../js/sync-plan.js';
+import { syncTargetPath, SYNC_ROUTES, isSyncPassword, PASSWORD_MAX_LENGTH, declaredBiosFiles, PAIRING_CODE_FORMAT } from '../js/sync-plan.js';
 import { receiveUpload } from './sync-upload.mjs';
 import { ROMS_DIR, BIOS_DIR } from '../js/config.js';
 import { LOGOS_DIR } from '../js/logo-source.js';
@@ -35,7 +35,7 @@ export const HELP_PAGE = `<!doctype html><html lang="fr"><head><meta charset="ut
 Installer un certificat &gt; Certificat CA).</li>
 <li>Touchez « Installer quand même », déverrouillez le téléphone, puis choisissez <code>clone90-ca.crt</code> dans « Téléchargements ».</li>
 <li>Vérifiez : fermez cet onglet et rouvrez cette adresse. S'il n'y a plus d'avertissement « Votre connexion n'est pas privée », c'est bon.</li>
-<li>Revenez dans Clone90, « Mes fichiers », « Synchroniser avec le Mac » : saisissez seulement le mot de passe choisi sur le Mac.</li></ol>
+<li>Revenez dans Clone90, « Mes fichiers », « Synchroniser avec le Mac » : touchez « Rechercher le Mac », puis saisissez le mot de passe choisi sur le Mac.</li></ol>
 </body></html>`;
 
 /**
@@ -137,7 +137,18 @@ export function createSyncHandler({ pairing, getDirs, getSystemIds, getBiosFiles
         if (req.method !== 'POST') return send(405, { message: 'Méthode non autorisée' }, { Allow: 'POST' });
         const text = await readBody(req, MAX_PAIR_BODY);
         let password = null;
-        try { const data = JSON.parse(text ?? ''); if (data && Object.keys(data).length === 1) password = data.password; } catch { password = null; }
+        let code = null;
+        try {
+          const data = JSON.parse(text ?? '');
+          if (data && Object.keys(data).length === 1) ({ password = null, code = null } = data);
+        } catch { password = null; }
+        if (code !== null) { // T57 : association par le QR code affiché sur le Mac ; un code mal formé (ancien code à 6 chiffres) est refusé sans compter
+          if (!PAIRING_CODE_FORMAT.test(String(code))) return send(400, { message: 'Code du QR code invalide.' });
+          const byCode = pairing.tryQrCode ? await pairing.tryQrCode(code) : { error: 'expired' };
+          if (byCode.token) return send(200, { token: byCode.token });
+          if (byCode.error === 'locked') return send(429, { error: 'locked', message: `Trop d'essais : réessayez dans ${Math.max(1, Math.ceil((byCode.retryAt - now()) / 60000))} min.` });
+          return send(403, { error: byCode.error ?? 'wrong-code', message: 'Ce QR code n\'est plus valable : sur le Mac, rouvrez « Partager avec le téléphone » et scannez le nouveau QR code.' });
+        }
         if (!isSyncPassword(password)) return send(400, { message: 'Mot de passe invalide : 6 caractères au moins.' });
         const result = await pairing.tryPassword(password);
         if (result.token) return send(200, { token: result.token });
