@@ -16,11 +16,14 @@ const CONFIRM_INDEX = 1;
  * @param {string} action 'up' | 'down' | 'left' | 'right'
  * @param {number} count nombre de boutons
  * @param {boolean} [vertical] boutons empilés
+ * @param {(i: number) => boolean} [skip] T57 : vrai pour un bouton caché, sauté
  */
-export function nextButtonIndex(index, action, count, vertical = false) {
+export function nextButtonIndex(index, action, count, vertical = false, skip = () => false) {
   const [before, after] = vertical ? ['up', 'down'] : ['left', 'right'];
-  if (action === before) return Math.max(0, index - 1);
-  if (action === after) return Math.min(count - 1, index + 1);
+  const step = action === before ? -1 : action === after ? 1 : 0;
+  if (!step) return index;
+  // T57 : un bouton caché (`skip`, ex. options du partage quand il est arrêté) est sauté ; aucun bouton visible plus loin : on ne bouge pas.
+  for (let i = index + step; i >= 0 && i < count; i += step) if (!skip(i)) return i;
   return index;
 }
 
@@ -30,12 +33,13 @@ export function nextButtonIndex(index, action, count, vertical = false) {
  * @param {number} index bouton focusé
  * @param {number} count
  * @param {boolean} [vertical] boutons empilés
+ * @param {(i: number) => boolean} [skip] T57 : boutons cachés, sautés
  * @returns {{type: 'choose', index: number} | {type: 'cancel'} | {type: 'focus', index: number} | null}
  */
-export function resolveDialogAction(action, index, count, vertical = false) {
+export function resolveDialogAction(action, index, count, vertical = false, skip = () => false) {
   if (action === 'confirm') return { type: 'choose', index };
   if (action === 'back') return { type: 'cancel' };
-  if (['up', 'down', 'left', 'right'].includes(action)) return { type: 'focus', index: nextButtonIndex(index, action, count, vertical) };
+  if (['up', 'down', 'left', 'right'].includes(action)) return { type: 'focus', index: nextButtonIndex(index, action, count, vertical, skip) };
   return null;
 }
 
@@ -44,7 +48,9 @@ export function resolveDialogAction(action, index, count, vertical = false) {
  * @param {object} options
  * @param {string} options.title
  * @param {Node[]} [options.content] noeuds du corps, au-dessus des boutons
- * @param {{label: string, danger?: boolean, secondary?: boolean, separated?: boolean}[]} options.buttons `separated` : espace et filet au-dessus (groupe à part, T28)
+ * @param {{label: string, danger?: boolean, secondary?: boolean, separated?: boolean, host?: HTMLElement}[]} options.buttons `separated` : espace et filet au-dessus (groupe à part, T28) ;
+ *   `host` (T57) : élément du contenu où placer le bouton (ex. interrupteur du partage en haut), au lieu de la rangée du bas ; l'ordre de navigation reste celui de la liste.
+ *   Un bouton caché (`button.hidden = true`) est sauté par la navigation (T57).
  * @param {number} [options.defaultIndex] bouton focalisé à l'ouverture
  * @param {boolean} [options.vertical] boutons empilés (haut/bas pour naviguer)
  * @param {string} [options.describedBy] ids (séparés par des espaces) des textes qui décrivent la boîte, lus avec son titre (aria-describedby)
@@ -53,7 +59,8 @@ export function resolveDialogAction(action, index, count, vertical = false) {
  * @param {unknown} [options.cancelValue] valeur du résultat sur retour ou clic hors de la boîte (false par défaut)
  * @param {(value: unknown) => boolean} [options.restoreFocusWhen] rend le focus au déclencheur selon la valeur (toujours par défaut)
  * @param {Document} [doc]
- * @returns {{element: HTMLElement, result: Promise<unknown>, open: (parent: Node) => void, close: (value: unknown) => void, handleAction: (action: string) => boolean, buttons: HTMLElement[]}}
+ * @returns {{element: HTMLElement, result: Promise<unknown>, open: (parent: Node) => void, close: (value: unknown) => void, handleAction: (action: string) => boolean, buttons: HTMLElement[],
+ *   focusButton: (i: number) => void}}
  */
 export function createDialog({ title, content = [], buttons, defaultIndex = 0, vertical = false, boxClass = '', describedBy = '', onPress, cancelValue = false,
   restoreFocusWhen = () => true }, doc = globalThis.document) {
@@ -76,10 +83,12 @@ export function createDialog({ title, content = [], buttons, defaultIndex = 0, v
     el('h2', { class: 'dialog-title', text: title, attrs: { id: 'dialog-title' } }, [], doc),
     el('div', { class: 'dialog-body' }, [
       ...content,
-      el('div', { class: `dialog-actions${vertical ? ' is-vertical' : ''}` }, buttonNodes, doc),
+      el('div', { class: `dialog-actions${vertical ? ' is-vertical' : ''}` }, buttonNodes.filter((_, i) => !buttons[i].host), doc),
     ], doc),
   ], doc)], doc);
 
+  buttons.forEach((b, i) => { if (b.host) b.host.append(buttonNodes[i]); });
+  const isHidden = (i) => buttonNodes[i].hidden === true; // propriété du DOM, reflet de l'attribut `hidden`
   const focusButton = (i) => { focusIndex = i; buttonNodes[i].focus(); };
   // Piège à focus sans lire le clavier : si le focus sort des boutons, on le ramène. T51 : sauf vers un champ de saisie de la boîte
   // (mot de passe du partage), qui se tape au clavier (js/input ignore les champs, isEditable). T52 : ni vers son bouton « œil »
@@ -102,6 +111,8 @@ export function createDialog({ title, content = [], buttons, defaultIndex = 0, v
     result,
     close,
     buttons: buttonNodes,
+    /** T57 : donne le focus au bouton `i` (ex. « Annuler » d'une confirmation dans la boîte). */
+    focusButton(i) { if (isOpen && !isHidden(i)) focusButton(i); },
     open(parent) {
       opener = doc.activeElement;
       parent.append(element);
@@ -111,7 +122,7 @@ export function createDialog({ title, content = [], buttons, defaultIndex = 0, v
     },
     handleAction(action) {
       if (!isOpen) return false;
-      const intent = resolveDialogAction(action, focusIndex, buttons.length, vertical);
+      const intent = resolveDialogAction(action, focusIndex, buttons.length, vertical, isHidden);
       if (intent?.type === 'choose') onPress(intent.index, { close });
       else if (intent?.type === 'cancel') close(cancelValue);
       else if (intent?.type === 'focus') focusButton(intent.index);
