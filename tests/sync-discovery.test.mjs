@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { discoveryCandidates, readHello, macNameUrl } from '../js/sync-plan.js';
 import { findMac, probeMac } from '../js/sync-discovery.js';
 import { pairWithMac, syncFromMac, readSyncPairing, saveSyncPairing } from '../js/sync-client.js';
+import { searchMac } from '../js/sync-search.js';
 
 const TOKEN = 'a'.repeat(64);
 const OTHER_TOKEN = 'b'.repeat(64);
@@ -97,32 +98,39 @@ test('T51 synchro : le Mac a changé d\'adresse -> retrouvé par son nom .local 
   assert.equal(readSyncPairing(storage).url, 'https://mac-de-hicham.local:8443');
 });
 
-test('T51 synchro : « Synchroniser maintenant » balaie le réseau si besoin ; un autre Mac Clone90 (jeton refusé) n\'est jamais retenu', async () => {
+test('T57 synchro : « Synchroniser maintenant » ne balaie plus le réseau ; « Rechercher le Mac » retrouve le Mac et garde sa nouvelle adresse ; un autre Mac Clone90 (jeton refusé) n\'est jamais retenu', async () => {
   const storage = memoryStorage();
   saveSyncPairing({ url: 'https://192.168.1.93:8443', name: null, token: TOKEN, files: {}, lastSync: null }, storage);
-  const moved = fakeNetwork({ 'https://192.168.1.40:8443': { name: 'mac.local', token: TOKEN } });
+  const log = [];
+  const moved = fakeNetwork({ 'https://192.168.1.40:8443': { name: 'mac.local', token: TOKEN } }, log);
   const quiet = await syncFromMac({ library: { list: async () => [] }, systems: [], fetchFn: moved, storage, quiet: true });
   assert.deepEqual(quiet, { status: 'unreachable', text: null, changed: false }, 'à l\'ouverture : rien de plus, aucun message');
-  const out = await syncFromMac({ library: { list: async () => [] }, systems: [], fetchFn: moved, storage, find: findMac });
-  assert.equal(out.status, 'done');
+  const now = await syncFromMac({ library: { list: async () => [] }, systems: [], fetchFn: moved, storage });
+  assert.equal(now.status, 'unreachable');
+  assert.match(now.text, /Rechercher le Mac/);
+  assert.deepEqual(log, ['https://192.168.1.93:8443/sync/manifest', 'https://192.168.1.93:8443/sync/manifest'], 'aucun balayage sans « Rechercher le Mac »');
+  const found = await searchMac({ fetchFn: moved, storage, diagnose: async () => assert.fail('trouvé : pas de diagnostic') });
+  assert.deepEqual(found, { status: 'found', mac: { url: 'https://192.168.1.40:8443', name: 'mac.local' }, paired: true });
   assert.equal(readSyncPairing(storage).url, 'https://192.168.1.40:8443');
+  assert.equal((await syncFromMac({ library: { list: async () => [] }, systems: [], fetchFn: moved, storage })).status, 'done');
   const storage2 = memoryStorage();
   saveSyncPairing({ url: 'https://192.168.1.93:8443', name: null, token: TOKEN, files: {}, lastSync: null }, storage2);
   const stranger = fakeNetwork({ 'https://192.168.1.50:8443': { name: 'autre.local', token: OTHER_TOKEN } });
-  const refused = await syncFromMac({ library: { list: async () => [] }, systems: [], fetchFn: stranger, storage: storage2, find: findMac });
-  assert.equal(refused.status, 'unreachable');
-  assert.match(refused.text, /Mac introuvable/);
+  const other = await searchMac({ fetchFn: stranger, storage: storage2 });
+  assert.equal(other.status, 'found');
+  assert.equal(other.paired, false);
   assert.equal(readSyncPairing(storage2).url, 'https://192.168.1.93:8443');
+  assert.equal(readSyncPairing(storage2).token, TOKEN, 'association gardée');
 });
 
 test('T51 association : mot de passe ressaisi pour le même Mac -> fichiers venus du Mac gardés ; autre Mac -> liste vide', async () => {
   const storage = memoryStorage();
   saveSyncPairing({ url: 'https://192.168.1.93:8443', name: 'mac.local', token: null, files: { 'roms/nes/A.nes': { size: 1, mtime: 1 } }, lastSync: 5 }, storage);
   let searched = null;
-  await pairWithMac({ password: 'mot-de-passe', storage, find: async (c) => { searched = c; return { url: 'https://192.168.1.93:8443', name: 'mac.local' }; },
-    fetchFn: async () => json({ token: TOKEN }) });
+  const found = await searchMac({ storage, find: async (c) => { searched = c; return { url: 'https://192.168.1.93:8443', name: 'mac.local' }; } });
   assert.deepEqual(searched.priority, ['https://192.168.1.93:8443', 'https://mac.local:8443'], 'dernière adresse essayée d\'abord');
+  await pairWithMac({ password: 'mot-de-passe', storage, mac: found.mac, fetchFn: async () => json({ token: TOKEN }) });
   assert.deepEqual(Object.keys(readSyncPairing(storage).files), ['roms/nes/A.nes']);
-  await pairWithMac({ password: 'mot-de-passe', storage, find: async () => ({ url: 'https://192.168.1.50:8443', name: 'autre.local' }), fetchFn: async () => json({ token: OTHER_TOKEN }) });
+  await pairWithMac({ password: 'mot-de-passe', storage, mac: { url: 'https://192.168.1.50:8443', name: 'autre.local' }, fetchFn: async () => json({ token: OTHER_TOKEN }) });
   assert.deepEqual(readSyncPairing(storage).files, {});
 });

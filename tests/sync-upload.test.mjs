@@ -146,7 +146,7 @@ test('T44 téléphone : place manquante, fichier existant et refus du Mac compt�
 test('T44 téléphone : non associé, Mac injoignable, plus associé -> message, rien envoyé ; ne lève jamais', async () => {
   const lib = fakeLibrary({ 'roms/nes/A.nes': blobOf(1) });
   assert.equal((await sendGamesToMac({ library: lib, systems: SYSTEMS, storage: memoryStorage(), fetchFn: async () => { throw new Error('x'); } })).status, 'unpaired');
-  assert.match((await sendGamesToMac({ library: lib, systems: SYSTEMS, storage: paired(), fetchFn: async () => { throw new Error('réseau'); }, find: async () => null })).text, /Mac introuvable/);
+  assert.match((await sendGamesToMac({ library: lib, systems: SYSTEMS, storage: paired(), fetchFn: async () => { throw new Error('réseau'); } })).text, /Le Mac ne répond pas.*Rechercher le Mac/);
   const gone = await sendGamesToMac({ library: lib, systems: SYSTEMS, storage: paired(), fetchFn: async () => ({ ok: false, status: 401, json: async () => ({}) }) });
   assert.equal(gone.status, 'unpaired');
   assert.match(gone.text, /plus associé/);

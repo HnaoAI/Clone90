@@ -1,13 +1,13 @@
-// Synchronisation Mac -> téléphone, côté téléphone (T43) : association avec le Mac (T51 : mot de passe seulement, le Mac est cherché sur le
-// Wi-Fi par sync-discovery.js ; adresse saisie seulement en secours), puis copie dans la bibliothèque du
+// Synchronisation Mac -> téléphone, côté téléphone (T43) : association avec le Mac (T51 : mot de passe seulement ; T57 : au Mac trouvé par
+// « Rechercher le Mac », js/sync-search.js), puis copie dans la bibliothèque du
 // navigateur (IndexedDB `clone90-local`, comme « Mes fichiers ») de ce qui manque : jeux, pochettes, logos et BIOS du Mac.
 // T44 : « Envoyer mes jeux au Mac » (sendGamesToMac), jeux et pochettes (T53 : et BIOS) du téléphone absents du Mac, au clic seulement ; un fichier envoyé
 //   devient « venu du Mac » (liste `files`) : supprimé ensuite sur le Mac, il est retiré du téléphone à la synchronisation suivante (choix de
 //   Hicham du 2026-11-15).
-// Automatique à chaque ouverture de Clone90 sur le téléphone (app.js), et sur le bouton « Synchroniser maintenant ».
+// Automatique à chaque ouverture de Clone90 sur le téléphone associé (app.js), et sur le bouton « Synchroniser maintenant ».
 // Dépend de sync-plan.js (règles partagées avec le Mac). Réseau, bibliothèque, stockage et place disponible injectables (tests sans navigateur).
-// T51 : si le Mac n'est plus à son adresse (box qui en donne une autre), le téléphone essaie son nom .local, puis (synchronisation demandée
-//   par la personne seulement, pas à l'ouverture) balaie le réseau local ; l'adresse trouvée est gardée si le Mac accepte le jeton.
+// T51 : si le Mac n'est plus à son adresse (box qui en donne une autre), le téléphone essaie son nom .local ; l'adresse trouvée est gardée si
+//   le Mac accepte le jeton. T57 : le balayage du réseau ne part plus que sur « Rechercher le Mac » (sync-search.js).
 // T52 : envoi au Mac surveillé (progression en octets, abandon propre après 1 min sans progression page visible, 1 nouvel essai, jeu
 //   suivant) et écran gardé allumé (keepScreenOn) : Chrome Android mettait l'envoi en pause sans que rien ne le montre.
 // INVARIANT (CLAUDE.md règle 5, exception e) : le téléphone ne parle qu'à des adresses privées ou .local du réseau local, en HTTPS ;
@@ -15,8 +15,8 @@
 //   jeux, BIOS (T53) et pochettes du téléphone que le Mac n'a pas ; rien n'est envoyé ailleurs.
 // INVARIANT : ne remplace ni n'efface jamais un fichier que la personne a mis elle-même sur le téléphone (voir planSync) ; ne lève jamais.
 import { normalizeMacAddress, isSyncPassword, discoveryCandidates, readManifest, planSync, describeSyncResult, planUpload, describeUploadResult, SYNC_ROUTES,
-  PASSWORD_MIN_LENGTH, UPLOAD_STALL_MS, declaredBiosFiles, biosIndex } from './sync-plan.js';
-import { findMac, probeMac } from './sync-discovery.js';
+  PASSWORD_MIN_LENGTH, UPLOAD_STALL_MS, declaredBiosFiles, biosIndex, PAIRING_CODE_FORMAT } from './sync-plan.js';
+import { probeMac } from './sync-discovery.js';
 
 /** Clé du stockage local : {url, name (T51, `<nom>.local` du Mac ou null), token, files: {cheminTéléphone: {size, mtime}}, lastSync}. */
 export const SYNC_STORAGE_KEY = 'clone90-sync';
@@ -26,13 +26,12 @@ const SPACE_MARGIN = 20 * 1024 * 1024;
 const READ_INIT = (token) => ({ credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', ...(token && { headers: { Authorization: `Bearer ${token}` } }) });
 
 /**
- * T51 : message quand aucun Mac ne répond. Le navigateur ne dit pas POURQUOI une adresse ne répond pas (certificat refusé ou Mac absent) :
- * le message donne les causes dans l'ordre le plus probable et renvoie au guide du certificat ; le Mac, lui, signale « certificat refusé ».
+ * T57 : message quand le Mac associé ne répond pas à ses adresses connues (dernière adresse, nom .local). Plus de balayage du réseau sans
+ * demande : la personne touche « Rechercher le Mac », qui affiche la cause probable (sync-search.js).
  */
-export const MAC_NOT_FOUND_TEXT = 'Mac introuvable sur le Wi-Fi. Le plus souvent, le certificat du Mac n\'est pas encore installé sur ce téléphone : '
-  + 'suivez le guide « Première fois » ci-dessous (si le Mac affiche « Un téléphone a refusé le certificat de ce Mac », c\'est bien cela). '
-  + 'Sinon, vérifiez que le téléphone est sur le même Wi-Fi que le Mac, que Clone90 est ouvert sur le Mac avec le partage actif, '
-  + 'et que Chrome a le droit d\'accéder aux appareils du réseau local.';
+export const MAC_NOT_FOUND_TEXT = 'Le Mac ne répond pas. Touchez « Rechercher le Mac » pour le retrouver et voir pourquoi.';
+/** T57 : association demandée sans Mac trouvé (ou Mac qui ne répond plus entre la recherche et l'association). */
+export const SEARCH_FIRST_TEXT = 'Touchez d\'abord « Rechercher le Mac ».';
 
 /**
  * Association enregistrée, ou null. Ne lève jamais. `token` vaut null quand le Mac a refusé le jeton (T51 : mot de passe à ressaisir ; la liste
@@ -61,50 +60,47 @@ export function forgetSyncPairing(storage = globalThis.localStorage) {
 }
 
 /**
- * T51 : associe ce téléphone au Mac avec le mot de passe choisi sur le Mac. Le Mac est cherché sur le Wi-Fi (adresse précédente, puis
- * balayage du réseau local), sauf si la personne a saisi son adresse.
- * @param {{password: string, address?: string, fetchFn?: typeof fetch, storage?: Storage, onProgress?: (p: {done: number, total: number}) => void,
- *   find?: typeof findMac}} input `find` injectable (tests)
- * @returns {Promise<{ok: true, url: string, name: string|null}|{ok: false, reason: 'password'|'address'|'not-found'|'refused', message: string}>} ne lève jamais
+ * T51 : associe ce téléphone au Mac avec le mot de passe choisi sur le Mac. T57 : seulement au Mac trouvé par « Rechercher le Mac »
+ * (searchMac, sync-search.js) : aucune recherche ici, et rien n'est synchronisé (la personne touche ensuite « Synchroniser maintenant »).
+ * T57 : `code` (QR code affiché sur le Mac, usage unique) à la place du mot de passe.
+ * @param {{password?: string, code?: string|null, mac: {url: string, name?: string|null}|null, fetchFn?: typeof fetch, storage?: Storage}} input
+ * @returns {Promise<{ok: true, url: string, name: string|null}|{ok: false, reason: 'password'|'not-found'|'refused', message: string}>} ne lève jamais
  */
-export async function pairWithMac({ password, address = '', fetchFn = globalThis.fetch, storage = globalThis.localStorage, onProgress = () => {}, find = findMac }) {
-  if (!isSyncPassword(password)) {
+export async function pairWithMac({ password, code = null, mac = null, fetchFn = globalThis.fetch, storage = globalThis.localStorage }) {
+  if (code !== null && !PAIRING_CODE_FORMAT.test(String(code))) return { ok: false, reason: 'refused', message: 'Ce QR code n\'est pas valable.' };
+  if (code === null && !isSyncPassword(password)) {
     return { ok: false, reason: 'password', message: `Saisissez le mot de passe choisi sur le Mac (${PASSWORD_MIN_LENGTH} caractères au moins).` };
   }
+  const url = normalizeMacAddress(mac?.url ?? '');
+  if (!url) return { ok: false, reason: 'not-found', message: SEARCH_FIRST_TEXT };
+  const name = typeof mac.name === 'string' && /\.local$/.test(mac.name) ? mac.name : null;
   const previous = readSyncPairing(storage);
-  const candidates = discoveryCandidates({ manual: address, saved: previous?.url, name: previous?.name });
-  if (!candidates) return { ok: false, reason: 'address', message: 'Adresse du Mac invalide : saisissez celle affichée sur le Mac (par exemple 192.168.1.20), ou laissez vide.' };
-  const mac = await find({ ...candidates, fetchFn, onProgress });
-  if (!mac) return { ok: false, reason: 'not-found', message: MAC_NOT_FOUND_TEXT };
   let res;
   try {
-    res = await fetchFn(`${mac.url}${SYNC_ROUTES.pair}`, { ...READ_INIT(), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+    res = await fetchFn(`${url}${SYNC_ROUTES.pair}`, { ...READ_INIT(), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code !== null ? { code } : { password }) });
   } catch {
-    return { ok: false, reason: 'not-found', message: MAC_NOT_FOUND_TEXT };
+    return { ok: false, reason: 'not-found', message: `Le Mac ne répond plus. ${SEARCH_FIRST_TEXT}` };
   }
   const body = await res.json().catch(() => null);
   if (!res.ok || typeof body?.token !== 'string') return { ok: false, reason: 'refused', message: body?.message ?? `Le Mac a refusé l'association (${res.status}).` };
   // Même Mac qu'avant (mot de passe ressaisi) : la liste des fichiers venus de lui est gardée, pour retirer plus tard ceux qu'il n'a plus.
-  const sameMac = previous && (previous.url === mac.url || (previous.name && previous.name === mac.name));
-  saveSyncPairing({ url: mac.url, name: mac.name, token: body.token, files: sameMac ? previous.files : {}, lastSync: sameMac ? previous.lastSync : null }, storage);
-  return { ok: true, url: mac.url, name: mac.name };
+  const sameMac = previous && (previous.url === url || (previous.name && previous.name === name));
+  saveSyncPairing({ url, name, token: body.token, files: sameMac ? previous.files : {}, lastSync: sameMac ? previous.lastSync : null }, storage);
+  return { ok: true, url, name };
 }
 
 /**
- * T51 : liste du Mac associé, en le retrouvant s'il a changé d'adresse : adresse gardée, puis nom .local, puis (si `deep`) balayage du réseau local.
- * Une nouvelle adresse n'est gardée que si le Mac qui y répond accepte le jeton (sinon c'est un autre Mac Clone90).
+ * T51 : liste du Mac associé, en le retrouvant s'il a changé d'adresse : adresse gardée, puis nom .local. T57 : jamais de balayage du réseau
+ * ici (il ne part que sur « Rechercher le Mac »). Une nouvelle adresse n'est gardée que si le Mac qui y répond accepte le jeton.
  * @returns {Promise<{res: Response, pairing: object}|null>} null si le Mac est introuvable ; ne lève jamais
  */
-async function reachMac(pairing, { fetchFn, storage, deep, find }) {
+async function reachMac(pairing, { fetchFn, storage }) {
   const read = async (url) => { try { return await fetchFn(`${url}${SYNC_ROUTES.manifest}`, READ_INIT(pairing.token)); } catch { return null; } };
   const first = await read(pairing.url);
   if (first) return { res: first, pairing };
-  const { priority, scan } = discoveryCandidates({ saved: pairing.url, name: pairing.name });
-  const others = priority.filter((u) => u !== pairing.url);
-  const mac = deep ? await find({ priority: others, scan, fetchFn }) : await (async () => {
-    for (const url of others) { const found = await probeMac(url, { fetchFn }); if (found) return found; }
-    return null;
-  })();
+  const { priority } = discoveryCandidates({ saved: pairing.url, name: pairing.name });
+  let mac = null;
+  for (const url of priority.filter((u) => u !== pairing.url)) { mac = await probeMac(url, { fetchFn }); if (mac) break; }
   if (!mac) return null;
   const res = await read(mac.url);
   if (!res || res.status === 401) return null;
@@ -116,7 +112,7 @@ async function reachMac(pairing, { fetchFn, storage, deep, find }) {
 let running = false;
 
 /** Jeton refusé par le Mac (téléphones oubliés, ou mot de passe changé sur le Mac). */
-export const NOT_PAIRED_TEXT = 'Ce téléphone n\'est plus associé au Mac (mot de passe changé ou téléphones oubliés sur le Mac) : saisissez de nouveau le mot de passe du Mac.';
+export const NOT_PAIRED_TEXT = 'Ce téléphone n\'est plus associé au Mac (mot de passe changé ou téléphones oubliés sur le Mac) : touchez « Rechercher le Mac », puis saisissez de nouveau le mot de passe du Mac.';
 
 /**
  * Copie depuis le Mac ce qui manque au téléphone, met à jour ce qui a changé et retire ce que le Mac n'a plus (fichiers venus du Mac seulement).
@@ -126,14 +122,13 @@ export const NOT_PAIRED_TEXT = 'Ce téléphone n\'est plus associé au Mac (mot 
  * @returns {Promise<{status: 'done'|'unpaired'|'unreachable'|'busy'|'error', text: string|null, changed: boolean}>} ne lève jamais
  */
 export async function syncFromMac({ library, systems, fetchFn = globalThis.fetch, storage = globalThis.localStorage,
-  estimate = () => globalThis.navigator?.storage?.estimate?.() ?? Promise.resolve({}), onProgress = () => {}, quiet = false, find = findMac }) {
+  estimate = () => globalThis.navigator?.storage?.estimate?.() ?? Promise.resolve({}), onProgress = () => {}, quiet = false }) {
   const saved = readSyncPairing(storage);
   if (!saved?.token) return { status: 'unpaired', text: null, changed: false };
   if (running) return { status: 'busy', text: null, changed: false };
   running = true;
   try {
-    // T51 : à l'ouverture (quiet), pas de balayage du réseau : le téléphone peut être loin de la maison.
-    const reached = await reachMac(saved, { fetchFn, storage, deep: !quiet, find });
+    const reached = await reachMac(saved, { fetchFn, storage });
     if (!reached) return { status: 'unreachable', text: quiet ? null : MAC_NOT_FOUND_TEXT, changed: false };
     const { res, pairing } = reached;
     if (res.status === 401) { saveSyncPairing({ ...pairing, token: null }, storage); return { status: 'unpaired', text: NOT_PAIRED_TEXT, changed: false }; }
@@ -254,7 +249,7 @@ async function watchedUpload(upload, url, { token, blob, stallMs, isHidden, onBy
  * @returns {Promise<{status: 'done'|'unpaired'|'unreachable'|'refused'|'busy'|'error', text: string|null, sent: number}>} ne lève jamais
  *   `refused` : le Mac n'accepte pas les jeux (case à cocher sur le Mac)
  */
-export async function sendGamesToMac({ library, systems, fetchFn = globalThis.fetch, storage = globalThis.localStorage, onProgress = () => {}, find = findMac,
+export async function sendGamesToMac({ library, systems, fetchFn = globalThis.fetch, storage = globalThis.localStorage, onProgress = () => {},
   upload = fetchFn === globalThis.fetch && typeof globalThis.XMLHttpRequest === 'function' ? xhrUpload : fetchUpload(fetchFn), stallMs = UPLOAD_STALL_MS,
   isHidden = () => globalThis.document?.visibilityState === 'hidden', busyWaitMs = 5000, busyTries = 14, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const saved = readSyncPairing(storage);
@@ -262,7 +257,7 @@ export async function sendGamesToMac({ library, systems, fetchFn = globalThis.fe
   if (running) return { status: 'busy', text: 'Une synchronisation est déjà en cours.', sent: 0 };
   running = true;
   try {
-    const reached = await reachMac(saved, { fetchFn, storage, deep: true, find });
+    const reached = await reachMac(saved, { fetchFn, storage });
     if (!reached) return { status: 'unreachable', text: MAC_NOT_FOUND_TEXT, sent: 0 };
     const { res, pairing } = reached;
     if (res.status === 401) { saveSyncPairing({ ...pairing, token: null }, storage); return { status: 'unpaired', text: NOT_PAIRED_TEXT, sent: 0 }; }
