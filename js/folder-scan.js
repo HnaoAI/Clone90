@@ -22,7 +22,8 @@ export function folderPickingSupported(win = globalThis) {
   return Boolean(proto && 'webkitdirectory' in proto);
 }
 
-const isHiddenSegment = (s) => s.startsWith('.') || HIDDEN_DIRS.includes(s.toLowerCase());
+/** Vrai pour un dossier ou fichier caché (nom commençant par un point, __MACOSX). Partagé avec rom-scan.js (T58). @param {string} s */
+export const isHiddenSegment = (s) => s.startsWith('.') || HIDDEN_DIRS.includes(s.toLowerCase());
 
 /**
  * Plan d'import d'un dossier choisi.
@@ -121,20 +122,23 @@ const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 
 /**
  * Message affiché après le scan (toast).
- * @param {ReturnType<typeof summarizePlan> & {copied: number}} result `copied` : fichiers réellement copiés (moins que `total` si la copie a échoué)
+ * @param {ReturnType<typeof summarizePlan> & {copied: number, taken?: number}} result `copied` : fichiers réellement copiés (moins que `total` si la copie a échoué) ;
+ *   `taken` (T58) : fichiers gardés tels quels car un fichier de même nom et d'autre taille est déjà dans « Mes fichiers » (jamais remplacé)
  * @returns {string}
  */
-export function describeFolderImport({ machines = [], bios = 0, unknownBios = [], already = 0, skipped = 0, flat = false, total = 0, copied = 0 }) {
+export function describeFolderImport({ machines = [], bios = 0, unknownBios = [], already = 0, taken = 0, skipped = 0, flat = false, total = 0, copied = 0 }) {
   if (flat) return 'Ce navigateur ne donne pas les dossiers : ajoutez les jeux machine par machine avec les boutons ci-dessous.';
   if (copied < total) return `Copie interrompue après ${plural(copied, 'fichier')} sur ${total} : plus assez de place sur l'appareil ?`;
   const ignored = skipped ? `${plural(skipped, 'fichier')} ${skipped > 1 ? 'ignorés' : 'ignoré'} (format ou dossier non reconnu)` : null;
   const present = already ? `${already} déjà ${already > 1 ? 'présents' : 'présent'}` : null;
-  if (total === 0 && already) return [`Rien de nouveau : ${plural(already, 'fichier')} déjà ${already > 1 ? 'présents' : 'présent'}`, ignored].filter(Boolean).join(' ; ');
+  const kept = taken ? `${plural(taken, 'nom')} déjà pris dans Mes fichiers (rien remplacé)` : null;
+  if (total === 0 && (already || taken)) return [`Rien de nouveau${already ? ` : ${plural(already, 'fichier')} déjà ${already > 1 ? 'présents' : 'présent'}` : ''}`, kept, ignored].filter(Boolean).join(' ; ');
   if (total === 0) return 'Aucun jeu trouvé : choisissez le dossier qui contient un sous-dossier par machine (amiga, neogeo…).';
   const parts = [];
   if (machines.length) parts.push(machines.map((m) => `${m.name} ${plural(m.count, 'fichier')}`).join(', '));
   if (bios) parts.push(`${bios} BIOS`);
   if (present) parts.push(present);
+  if (kept) parts.push(kept);
   if (ignored) parts.push(ignored);
   if (unknownBios.length) parts.push(`nom de BIOS inattendu : ${unknownBios.join(', ')} (renommez-le avec le nom exact)`);
   return `Dossier importé : ${parts.join(' ; ')}`;
