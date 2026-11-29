@@ -25,6 +25,7 @@ export function sectionForNavId(navId) {
   if (typeof navId !== 'string' || navId === '') return null;
   if (navId.startsWith('section-') && LIBRARY_SECTIONS.includes(navId.slice(8))) return navId.slice(8);
   if (navId.startsWith('sync-')) return 'sync';
+  if (navId.startsWith('scan-')) return 'folder'; // T38 « scan-folder », T58 « Scanner mes roms », « Choisir des fichiers » et aperçu
   if (navId.startsWith('add-') && navId !== 'add-bios') return 'games';
   return NAV_TO_SECTION.get(navId) ?? null;
 }

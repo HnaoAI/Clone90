@@ -8,6 +8,7 @@
 // T44 : « Envoyer mes jeux au Mac » dans « Mes fichiers » (sendGamesToMac), au clic seulement.
 // T40 : après chaque import de jeux dans « Mes fichiers » (fichiers, dossier, page web) et sur un bouton, pochettes manquantes (local-covers.js) ;
 // sur le Mac, pochettes manquantes cherchées sans clic à l'ouverture et après un ajout de jeux par Clone90 (auto-covers.js, décision du 2026-11-15).
+// T58 : « Scanner mes roms » / « Choisir des fichiers » dans « Mes fichiers » : aperçu (rom-scan.js, ui/scan-preview.js) puis copie de la sélection.
 // T41 : barre de navigation du bas (ui/bottom-nav.js), rendue une fois dans #app, onglet actif suivi à chaque route.
 import { loadData, groupGamesBySystem } from './data.js';
 import { formatShortVersionLabel } from './version.js';
@@ -16,7 +17,9 @@ import { openLocalLibrary, canUseLocalLibrary, romStoragePath, biosStoragePath, 
 import { findLocalCovers, describeCoversResult } from './local-covers.js';
 import { findLocalLogos, loadLocalLogos } from './local-logos.js';
 import { runAutoCovers, autoCoversToast } from './auto-covers.js';
-import { renderLibrary, pickFiles, pickFolder, describeImport, addGamesNavId, ADD_BIOS_NAV_ID, LIBRARY_BACK_NAV_ID, SCAN_FOLDER_NAV_ID, FIND_COVERS_NAV_ID, PREPARE_OFFLINE_NAV_ID } from './ui/library-screen.js';
+import { renderLibrary, pickFiles, pickFolder, describeImport, addGamesNavId, ADD_BIOS_NAV_ID, LIBRARY_BACK_NAV_ID, SCAN_FOLDER_NAV_ID, FIND_COVERS_NAV_ID, PREPARE_OFFLINE_NAV_ID, SCAN_ROMS_NAV_ID, PICK_ROMS_NAV_ID } from './ui/library-screen.js';
+import { scanRoms, importItems, summarizeScan } from './rom-scan.js';
+import { SCAN_IMPORT_NAV_ID, SCAN_CANCEL_NAV_ID } from './ui/scan-preview.js';
 import { prepareOfflineEngine, describeOfflineResult, offlineEngineSupported } from './offline-engine.js';
 import { planFolderImport, summarizePlan, describeFolderImport, folderPickingSupported } from './folder-scan.js';
 import { createRouter } from './router.js';
@@ -100,6 +103,7 @@ async function main() {
   let openSyncNext = false; // T43 : le panneau des dossiers a demandé le panneau du partage
   let syncSearch = null; // T57 : résultat du dernier « Rechercher le Mac » (gardé le temps de la page, rien d'enregistré)
   let pendingQrSearch = null; // T57 : adresse du Mac à rechercher dès l'affichage de « Mes fichiers » (QR code scanné)
+  let romScan = null; // T58 : {files, scan} du dernier « Scanner mes roms », montré en aperçu jusqu'à « Importer » ou « Annuler » (rien d'enregistré)
   let syncQr = null; // T57 : {url, code} du QR code du Mac scanné (usage unique, gardé le temps de la page, jamais enregistré)
 
   /** Relit games.json et la bibliothèque locale (T27, après un ajout ou une suppression). Garde les données d'avant en cas d'échec. */
@@ -143,6 +147,8 @@ async function main() {
       screen.append(renderLibrary({
         systems: data.systems, entries, supported: Boolean(library), machine, focus, busy: libraryBusy, busyText: libraryBusyText,
         folderPicking: folderPickingSupported(window), onScanFolder: () => importFolder(), notice,
+        onScanRoms: () => scanMyRoms(pickFolder), onPickRoms: () => scanMyRoms(pickFiles),
+        scanPreview: romScan && { scan: romScan.scan, onImport: (selected) => importScan(selected), onCancel: () => { romScan = null; showLibrary(machine, scanButtonId()); } },
         onAddGames: (systemId) => importFiles((file) => ({ path: romStoragePath(systemId, file.name) }), addGamesNavId(systemId), true),
         onFindCovers: () => findCovers(FIND_COVERS_NAV_ID),
         offlineSupported: offlineEngineSupported(window), onPrepareOffline: () => prepareOffline(),
@@ -331,6 +337,42 @@ async function main() {
       if (copied) { await findCovers(SCAN_FOLDER_NAV_ID, describeFolderImport({ ...summary, copied })); return; }
       await reload();
       showLibrary(machine, SCAN_FOLDER_NAV_ID, describeFolderImport({ ...summary, copied }));
+    }
+    /** T58 : bouton qui reprend le focus après le scan : « Scanner mes roms » s'il existe, sinon « Choisir des fichiers ». */
+    function scanButtonId() { return folderPickingSupported(window) ? SCAN_ROMS_NAV_ID : PICK_ROMS_NAV_ID; }
+    /** T58 : « Scanner mes roms » (dossier) ou « Choisir des fichiers » : identification sans rien copier, puis aperçu dans la rubrique. */
+    async function scanMyRoms(pick) {
+      const files = await pick(document);
+      if (!files.length) return;
+      romScan = { files, scan: scanRoms(files, data.systems, entries) };
+      showLibrary(machine, romScan.scan.groups.length ? SCAN_IMPORT_NAV_ID : SCAN_CANCEL_NAV_ID);
+    }
+    /** T58 : copie des groupes cochés de l'aperçu, à plat, sans jamais remplacer un fichier (bibliothèque relue juste avant), puis pochettes. */
+    async function importScan(selected) {
+      const { files, scan } = romScan;
+      romScan = null;
+      const summary = summarizeScan(scan, selected);
+      libraryBusy = true;
+      render(null);
+      let copied = 0;
+      try {
+        const present = new Set((await library.list()).map((e) => e.path));
+        const todo = importItems(scan, selected).filter((item) => !present.has(item.path)); // ajouté entre le scan et l'import : gardé tel quel
+        summary.total = todo.length;
+        for (const item of todo) {
+          await library.put(item.path, files[item.index]);
+          copied += 1;
+        }
+        if (copied) requestPersistentStorage();
+      } catch (e) {
+        console.error('Copie des roms impossible :', e);
+      } finally {
+        libraryBusy = false;
+      }
+      const message = describeFolderImport({ ...summary, copied });
+      if (copied) { await findCovers(scanButtonId(), message); return; }
+      await reload();
+      showLibrary(machine, scanButtonId(), message);
     }
     render(focusId ?? (machine ? addGamesNavId(machine) : LIBRARY_BACK_NAV_ID));
     if (pendingQrSearch) { const address = pendingQrSearch; pendingQrSearch = null; findTheMac(address); } // T57 : ouvert par le QR code du Mac

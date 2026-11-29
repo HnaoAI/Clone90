@@ -5,6 +5,8 @@
 // T43 : rubrique « Synchroniser avec le Mac » (js/ui/sync-section.js) si l'hôte fournit `sync`.
 // T42 : la même recherche range les vrais logos des machines (js/local-logos.js) ; ils ne sont pas listés comme fichiers de la personne.
 // T55 : rubriques repliables, une ouverte à la fois (js/ui/library-sections.js) ; message du dernier import en haut de l'écran.
+// T58 : dans « Importer un dossier », « Scanner mes roms » (dossier) et « Choisir des fichiers » (repli) : roms reconnues à l'extension et au
+// nom du dossier (js/rom-scan.js), puis aperçu à cocher avant import (js/ui/scan-preview.js), qui remplace les boutons de la rubrique.
 // T46 : rubrique « Jouer sans réseau » (bouton « Préparer le jeu hors ligne ») ; la préparation est dans js/offline-engine.js, lancée par app.js.
 // Dépend de router.js, config.js, ui/dom.js, local-library.js (describeBiosStatus). Les actions (choisir, supprimer) sont transmises par app.js.
 // INVARIANT : aucune liste de machines ici, tout vient de systems.json. Chaque bouton est `data-nav` (clavier et manette via js/input/).
@@ -14,6 +16,7 @@ import { describeBiosStatus } from '../local-library.js';
 import { isLocalLogoPath } from '../local-logos.js';
 import { el } from './dom.js';
 import { renderSyncSection } from './sync-section.js';
+import { renderScanPreview } from './scan-preview.js';
 import { renderSections, initialOpenSection, lastOpenSection, describeSyncSummary, describeBiosSummary } from './library-sections.js';
 
 /** data-nav-id du bouton retour et du bouton « Choisir des BIOS ». */
@@ -21,6 +24,9 @@ export const LIBRARY_BACK_NAV_ID = 'back';
 export const ADD_BIOS_NAV_ID = 'add-bios';
 /** data-nav-id du bouton « Choisir le dossier des jeux » (T38). */
 export const SCAN_FOLDER_NAV_ID = 'scan-folder';
+/** data-nav-id des boutons « Scanner mes roms » (dossier) et « Choisir des fichiers » (repli sans choix de dossier) (T58). */
+export const SCAN_ROMS_NAV_ID = 'scan-roms';
+export const PICK_ROMS_NAV_ID = 'scan-files';
 /** data-nav-id du bouton « Chercher les pochettes manquantes » (T40). */
 export const FIND_COVERS_NAV_ID = 'find-covers';
 /** Ce qui part sur le réseau quand on cherche des pochettes (CLAUDE.md règle 5, exceptions a et b ; logos des machines : T42). */
@@ -97,11 +103,13 @@ const secondaryButton = (text, navId, onClick, doc, extraClass = '') => el('butt
  *   (et des pochettes, T40) ; `busyText` : avancement affiché pendant `busy` (T40, défaut « Copie des fichiers en cours… »)
  *   `sync` (T43) : modèle de la rubrique « Synchroniser avec le Mac » (voir renderSyncSection, sans `disabled`) ; absent : pas de rubrique
  *   `focus` (T55) : bouton qui reprendra le focus après ce rendu ; sa rubrique est ouverte
+ *   `onScanRoms`, `onPickRoms` (T58) : « Scanner mes roms » (dossier, si `folderPicking`) et « Choisir des fichiers » ; `scanPreview` (T58) :
+ *   {scan, onImport, onCancel} : aperçu du dernier scan, affiché à la place des boutons de « Importer un dossier »
  *   `offlineSupported` (T46) : le navigateur peut garder le moteur (Cache Storage), sinon une phrase remplace le bouton ; `onPrepareOffline` : son action
  * @param {Document} [doc]
  * @returns {HTMLElement}
  */
-export function renderLibrary({ systems, entries, supported, machine = null, focus = null, busy = false, folderPicking = false, onScanFolder = () => {}, notice = null, busyText = null, onFindCovers = () => {}, sync = null, offlineSupported = false, onPrepareOffline = () => {}, onAddGames, onAddBios, onRemove }, doc = globalThis.document) {
+export function renderLibrary({ systems, entries, supported, machine = null, focus = null, busy = false, folderPicking = false, onScanFolder = () => {}, notice = null, busyText = null, onFindCovers = () => {}, sync = null, offlineSupported = false, onPrepareOffline = () => {}, onScanRoms = () => {}, onPickRoms = () => {}, scanPreview = null, onAddGames, onAddBios, onRemove }, doc = globalThis.document) {
   const groups = groupLibraryEntries(entries, systems);
   const total = entries.filter((e) => !isLocalLogoPath(e.path)).reduce((sum, e) => sum + (e.size || 0), 0);
   const bios = describeBiosStatus(systems, entries.map((e) => e.path));
@@ -128,12 +136,20 @@ export function renderLibrary({ systems, entries, supported, machine = null, foc
         el('a', { class: 'back-button', text: 'Depuis une page web', attrs: { href: buildHash({ name: 'links' }) }, dataset: { nav: '', navId: 'links' } }, [], doc),
       ], doc),
     ] },
-    { id: 'folder', title: 'Importer un dossier', label: 'Tout d\'un coup', tile: true, content: [
-      el('p', { class: 'muted', text: 'Choisissez le dossier qui contient un sous-dossier par machine (amiga, neogeo, nes…), comme le dossier roms du Mac, et bios s\'il existe. Chaque jeu est rangé dans sa machine ; neogeo.zip va dans les BIOS. Les fichiers déjà présents ne sont pas recopiés.' }, [], doc),
-      folderPicking
-        ? withDisabled(el('button', { class: 'button', text: 'Choisir le dossier des jeux', attrs: { type: 'button' }, dataset: { nav: '', navId: SCAN_FOLDER_NAV_ID }, on: { click: () => onScanFolder() } }, [], doc))
-        : el('p', { class: 'muted', text: 'Ce navigateur ne permet pas de choisir un dossier : ajoutez les jeux machine par machine (« Ajouter des jeux »).' }, [], doc),
-    ] },
+    { id: 'folder', title: 'Importer un dossier', label: 'Tout d\'un coup', tile: true, content: scanPreview
+      ? [renderScanPreview({ ...scanPreview, systems, disabled }, doc)]
+      : [
+        el('p', { class: 'muted', text: 'Choisissez le dossier qui contient un sous-dossier par machine (amiga, neogeo, nes…), comme le dossier roms du Mac, et bios s\'il existe. Chaque jeu est rangé dans sa machine ; neogeo.zip va dans les BIOS. Les fichiers déjà présents ne sont pas recopiés.' }, [], doc),
+        folderPicking
+          ? withDisabled(el('button', { class: 'button', text: 'Choisir le dossier des jeux', attrs: { type: 'button' }, dataset: { nav: '', navId: SCAN_FOLDER_NAV_ID }, on: { click: () => onScanFolder() } }, [], doc))
+          : el('p', { class: 'muted', text: 'Ce navigateur ne permet pas de choisir un dossier : ajoutez les jeux machine par machine (« Ajouter des jeux »).' }, [], doc),
+        // T58 : roms en vrac (mémoire d'une box Android, Téléchargements…) : reconnues, puis montrées avant d'être copiées.
+        el('p', { class: 'muted scan-intro', text: 'Vos roms ne sont pas rangées par machine ? « Scanner mes roms » les reconnaît à leur extension (.nes, .sfc, .gba…) et au nom de leur dossier, dans tous les sous-dossiers, et vous montre ce qu\'il a trouvé avant de copier. Sans choix de dossier, « Choisir des fichiers » marche aussi.' }, [], doc),
+        el('div', { class: 'scan-actions' }, [
+          folderPicking && withDisabled(el('button', { class: 'button', text: 'Scanner mes roms', attrs: { type: 'button' }, dataset: { nav: '', navId: SCAN_ROMS_NAV_ID }, on: { click: () => onScanRoms() } }, [], doc)),
+          withDisabled(secondaryButton('Choisir des fichiers', PICK_ROMS_NAV_ID, () => onPickRoms(), doc)),
+        ], doc),
+      ] },
     sync && supported && { id: 'sync', title: 'Synchroniser avec le Mac', summary: describeSyncSummary(sync.pairing), content: renderSyncSection({ ...sync, disabled, heading: false }, doc) },
     { id: 'bios', title: 'Ajouter des BIOS', summary: describeBiosSummary(bios), content: [
       el('p', { class: 'muted', text: 'Certaines machines ont besoin d\'un BIOS, avec un nom de fichier exact.' }, [], doc),

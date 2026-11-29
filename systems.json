@@ -21,6 +21,13 @@
         "zip",
         "m3u"
       ],
+      "folderAliases": [
+        "commodoreamiga",
+        "amiga500",
+        "amiga1200",
+        "a500",
+        "a1200"
+      ],
       "bios": [
         {
           "file": "kick40068.A1200",
@@ -48,6 +55,11 @@
       "extensions": [
         "zip"
       ],
+      "folderAliases": [
+        "snkneogeo",
+        "aes",
+        "mvs"
+      ],
       "bios": [
         {
           "file": "neogeo.zip",
@@ -74,6 +86,15 @@
       "logoTheme": "arcade",
       "extensions": [
         "zip"
+      ],
+      "folderAliases": [
+        "mame",
+        "fbneo",
+        "fba",
+        "finalburn",
+        "finalburnneo",
+        "cps1",
+        "cps2"
       ],
       "bios": [
         {
@@ -103,6 +124,11 @@
         "sms",
         "zip"
       ],
+      "folderAliases": [
+        "sms",
+        "segamastersystem",
+        "markiii"
+      ],
       "bios": [],
       "logo": "assets/logos/mastersystem.svg",
       "accent": "--m-mastersystem",
@@ -121,6 +147,13 @@
         "gen",
         "smd",
         "zip"
+      ],
+      "folderAliases": [
+        "genesis",
+        "segagenesis",
+        "segamegadrive",
+        "md",
+        "gen"
       ],
       "bios": [
         {
@@ -145,6 +178,10 @@
         "gg",
         "zip"
       ],
+      "folderAliases": [
+        "gg",
+        "segagamegear"
+      ],
       "bios": [],
       "logo": "assets/logos/gamegear.svg",
       "accent": "--m-gamegear",
@@ -162,6 +199,11 @@
         "iso",
         "chd",
         "zip"
+      ],
+      "folderAliases": [
+        "segacd",
+        "segamegacd",
+        "mcd"
       ],
       "biosAtLeastOne": true,
       "bios": [
@@ -203,6 +245,10 @@
         "bin",
         "zip"
       ],
+      "folderAliases": [
+        "sega32x",
+        "s32x"
+      ],
       "bios": [],
       "logo": "assets/logos/32x.svg",
       "accent": "--m-32x",
@@ -221,6 +267,11 @@
         "unf",
         "unif",
         "zip"
+      ],
+      "folderAliases": [
+        "famicom",
+        "fc",
+        "nintendoentertainmentsystem"
       ],
       "bios": [
         {
@@ -249,6 +300,12 @@
         "fig",
         "zip"
       ],
+      "folderAliases": [
+        "superfamicom",
+        "sfc",
+        "supernes",
+        "supernintendoentertainmentsystem"
+      ],
       "bios": [],
       "logo": "assets/logos/snes.svg",
       "accent": "--m-snes",
@@ -264,6 +321,11 @@
       "extensions": [
         "gbc",
         "zip"
+      ],
+      "folderAliases": [
+        "gbc",
+        "gameboycolour",
+        "nintendogameboycolor"
       ],
       "bios": [
         {
@@ -290,6 +352,13 @@
         "sgx",
         "zip"
       ],
+      "folderAliases": [
+        "pce",
+        "turbografx",
+        "turbografx16",
+        "tg16",
+        "supergrafx"
+      ],
       "bios": [],
       "logo": "assets/logos/pcengine.svg",
       "accent": "--m-pcengine",
@@ -305,6 +374,12 @@
       "extensions": [
         "cue",
         "chd"
+      ],
+      "folderAliases": [
+        "pcecd",
+        "turbografxcd",
+        "turbocd",
+        "tgcd"
       ],
       "bios": [
         {
@@ -328,6 +403,10 @@
       "extensions": [
         "gba",
         "zip"
+      ],
+      "folderAliases": [
+        "gameboyadvance",
+        "nintendogameboyadvance"
       ],
       "bios": [
         {
