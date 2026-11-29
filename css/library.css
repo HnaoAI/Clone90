@@ -151,3 +151,16 @@ div.sync-steps { padding-left: 0; }
 .sync-qr { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin: 0 0 12px; }
 .sync-qr-image { flex: none; width: 220px; height: 220px; border-radius: var(--round-sm); background: var(--logo-plaque); }
 .sync-qr p { flex: 1 1 14em; margin: 0; }
+
+/* T58 : « Scanner mes roms » et son aperçu : cases par machine (boutons role=checkbox, coche verte comme les cases de T34), listes à part. */
+.scan-intro { margin-top: 8px; }
+.scan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 4px 16px; }
+.scan-actions .button { margin: 0; }
+.scan-choice { display: inline-flex; align-items: center; gap: 10px; text-align: left; }
+.scan-choice::before { content: ''; flex: 0 0 auto; width: 20px; height: 20px; border-radius: 6px; background: var(--panel-2); border: 2px solid var(--edge); }
+.scan-choice[aria-checked="true"]::before { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 4px var(--panel-2); }
+.scan-choice[aria-checked="false"] { color: var(--text-muted); }
+.scan-detail { margin: 16px 4px 0; }
+.scan-detail > .muted { margin: 0 0 6px; }
+.scan-detail-list { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
+.scan-detail-list li { padding: 2px 0; }
